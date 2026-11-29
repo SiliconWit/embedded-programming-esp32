@@ -43,7 +43,7 @@ A weather station on batteries that wakes every 5 minutes, reads temperature and
 | Wake Sources | Timer (5 min default), GPIO (rain sensor), ULP threshold |
 | Active Duration | Approximately 5 to 8 seconds per cycle (sensor read + Wi-Fi + MQTT publish) |
 | Sensor | DHT22 |
-| Communication | MQTT over Wi-Fi (the broker from the MQTT lesson) |
+| Communication | MQTT over Wi-Fi and TLS, to a siliconwit.io device (the broker from the MQTT lesson) or your own Mosquitto |
 | RTC Memory | Message counter, last temperature, last humidity |
 | ULP Program | Monitor GPIO for rain sensor trigger |
 | Estimated Battery Life | About 4 months on 2x AA at a 5 minute interval with fast reconnect, for a bare module (about 3 months with the charge the chip can really use) |
@@ -766,14 +766,13 @@ static const char *TAG = "weather_node";
 
 #define WIFI_SSID       CONFIG_WIFI_SSID
 #define WIFI_PASSWORD   CONFIG_WIFI_PASSWORD
-#define MQTT_BROKER_URI CONFIG_MQTT_BROKER_URI
-#define MQTT_USERNAME   CONFIG_MQTT_USERNAME
-#define MQTT_PASSWORD   CONFIG_MQTT_PASSWORD
+#define MQTT_BROKER_URI   CONFIG_MQTT_BROKER_URI
+#define MQTT_DEVICE_ID    CONFIG_MQTT_DEVICE_ID     /* username and client ID */
+#define MQTT_ACCESS_TOKEN CONFIG_MQTT_ACCESS_TOKEN  /* password */
 
-/* MQTT topics */
-#define TOPIC_WEATHER   "weather/station1/data"
-#define TOPIC_STATUS    "weather/station1/status"
-#define TOPIC_ALERT     "weather/station1/alert"
+/* Embedded root CA certificate (ISRG Root X1), as in the MQTT lesson */
+extern const uint8_t root_ca_pem_start[] asm("_binary_isrg_root_x1_pem_start");
+extern const uint8_t root_ca_pem_end[]   asm("_binary_isrg_root_x1_pem_end");
 
 /* Pin definitions */
 #define DHT22_GPIO      GPIO_NUM_4
@@ -1034,27 +1033,30 @@ static void mqtt_event_handler(void *handler_args,
 static bool mqtt_publish_weather(float temperature, float humidity,
                                   const char *wake_reason)
 {
+    /* The device's reading topic: d/<id>/t */
+    char topic[48];
+    snprintf(topic, sizeof(topic), "d/%s/t", MQTT_DEVICE_ID);
+
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker = {
             .address = {
                 .uri = MQTT_BROKER_URI,
             },
+            .verification = {
+                .certificate = (const char *)root_ca_pem_start,
+            },
         },
         .credentials = {
-            .username = MQTT_USERNAME,
+            .username = MQTT_DEVICE_ID,
             .authentication = {
-                .password = MQTT_PASSWORD,
+                .password = MQTT_ACCESS_TOKEN,
             },
-            .client_id = "esp32-weather-node",
+            .client_id = MQTT_DEVICE_ID,
         },
         .session = {
-            .last_will = {
-                .topic = TOPIC_STATUS,
-                .msg = "node-offline",
-                .msg_len = 12,
-                .qos = 1,
-                .retain = 1,
-            },
+            .keepalive = 60,
+            /* No last will: siliconwit.io refuses one. The dashboard
+             * shows the node as offline when its readings stop. */
         },
     };
 
@@ -1090,7 +1092,7 @@ static bool mqtt_publish_weather(float temperature, float humidity,
              wake_reason);
 
     int msg_id = esp_mqtt_client_publish(s_mqtt_client,
-                                          TOPIC_WEATHER,
+                                          topic,
                                           payload, 0, 1, 0);
     ESP_LOGI(TAG, "Published: %s (msg_id=%d)", payload, msg_id);
 
@@ -1101,9 +1103,8 @@ static bool mqtt_publish_weather(float temperature, float humidity,
         wait_ms += 100;
     }
 
-    /* Publish online status (retained) */
-    esp_mqtt_client_publish(s_mqtt_client, TOPIC_STATUS,
-                             "node-online", 0, 1, 1);
+    /* Disconnect cleanly before sleep */
+    esp_mqtt_client_disconnect(s_mqtt_client);
     vTaskDelay(pdMS_TO_TICKS(200));
 
     esp_mqtt_client_stop(s_mqtt_client);
@@ -1255,7 +1256,7 @@ The firmware runs once from top to bottom at every wake:
 
 3. **Connect to Wi-Fi.** If RTC memory holds a valid channel and BSSID, the ESP32 connects without a scan, in under 1 second. If the fast connection fails twice, the saved values are marked invalid and the next attempt scans.
 
-4. **Publish by MQTT.** The readings, the boot count, the message count and the wake reason go to the weather topic as JSON, a common text format for data. A retained "online" status follows. The MQTT client is created, used and destroyed inside this one cycle.
+4. **Publish by MQTT.** The readings, the boot count, the message count and the wake reason go as one JSON reading, a common text format for data, to the device's reading topic `d/<id>/t`. The firmware waits for the broker's confirmation (QoS 1), disconnects cleanly, and only then sleeps. The MQTT client is created, used and destroyed inside this one cycle. The TLS handshake adds some time awake to every cycle, so measure the awake time as shown in Measuring Current Draw. There is no last will and no "online" status: siliconwit.io refuses a last will, and the dashboard shows the node as offline when its readings stop. A reading may also carry its own time in the key `ts` (Unix seconds or an ISO 8601 text), accepted up to 7 days old. A node that keeps readings in RTC memory while the network is down can send them later with their real times; readings more than 2 minutes old are stored without firing alerts.
 
 5. **Sleep.** Two wake sources are enabled: the 5 minute timer and ext0 on GPIO 25 for the rain sensor. The RTC pull-up is switched on and the chip enters deep sleep. The rain wake is armed only while the pin is high. ext0 reacts to a level, so with the pin held low by rain it would wake the chip again at once, and the node would run its awake cycle without pause; in rain the node reports on the timer.
 
@@ -1278,7 +1279,8 @@ project(weather-node-deepsleep)
 
 ```cmake
 idf_component_register(SRCS "main.c"
-                       INCLUDE_DIRS ".")
+                       INCLUDE_DIRS "."
+                       EMBED_TXTFILES "isrg_root_x1.pem")
 ```
 
 ### main/Kconfig.projbuild
@@ -1300,23 +1302,24 @@ menu "Weather Node Configuration"
 
     config MQTT_BROKER_URI
         string "MQTT Broker URI"
-        default "mqtt://broker.hivemq.com:1883"
+        default "mqtts://mqtt.siliconwit.io:8883"
         help
-            URI of the MQTT broker. Use mqtt:// for unencrypted
-            or mqtts:// for TLS connections.
+            URI of the MQTT broker. siliconwit.io accepts only
+            mqtts:// (TLS) on port 8883. For your own Mosquitto,
+            put its address here.
 
-    config MQTT_USERNAME
-        string "MQTT Username"
-        default ""
+    config MQTT_DEVICE_ID
+        string "Device ID"
+        default "SWD-XXXXXX"
         help
-            Username for MQTT broker authentication.
-            Leave empty if the broker does not require auth.
+            The Device ID from the device page on siliconwit.io.
+            Used as the MQTT username, the client ID and in the topic.
 
-    config MQTT_PASSWORD
-        string "MQTT Password"
-        default ""
+    config MQTT_ACCESS_TOKEN
+        string "Access Token"
+        default "your-access-token"
         help
-            Password for MQTT broker authentication.
+            The Access Token from the device page. It is the MQTT password.
 
 endmenu
 ```
@@ -1330,6 +1333,7 @@ endmenu
     - CMakeLists.txt
     - Kconfig.projbuild
     - main.c
+    - isrg_root_x1.pem
 </FileTree>
 
 ## Building, Flashing, and Testing
@@ -1342,7 +1346,10 @@ endmenu
    ```bash
    mkdir -p weather-node-deepsleep/main
    ```
-   Place the top-level `CMakeLists.txt` in `weather-node-deepsleep/`, and place `CMakeLists.txt`, `Kconfig.projbuild`, and `main.c` in `weather-node-deepsleep/main/`.
+   Place the top-level `CMakeLists.txt` in `weather-node-deepsleep/`, and place `CMakeLists.txt`, `Kconfig.projbuild`, and `main.c` in `weather-node-deepsleep/main/`. Copy `isrg_root_x1.pem` from the MQTT lesson into the same folder, or download it again:
+   ```bash
+   wget https://letsencrypt.org/certs/isrgrootx1.pem -O weather-node-deepsleep/main/isrg_root_x1.pem
+   ```
 
 2. Set the target chip:
    ```bash
@@ -1354,7 +1361,7 @@ endmenu
    ```bash
    idf.py menuconfig
    ```
-   Navigate to **Weather Node Configuration** and enter your Wi-Fi SSID, Wi-Fi password, and MQTT broker URI. If using the free HiveMQ public broker (`mqtt://broker.hivemq.com:1883`), you can leave the username and password fields empty.
+   Navigate to **Weather Node Configuration** and enter your Wi-Fi SSID, Wi-Fi password, and the Device ID and Access Token of a device on siliconwit.io (Add Device, as in the MQTT lesson, with the fields `temperature`, `humidity`, `boot_count`, `msg_count` and `wake_reason`). Set the device's **Data Interval** to 2 minutes. The dashboard then shows the node as offline only after 6 minutes with no reading, which a 5 minute sleep does not reach. A reading that comes less than 2 minutes after the one before is dropped, so a rain wake just after a timed wake is not stored. For your own Mosquitto, change the broker URI, put your broker's login in the two fields, and use its CA certificate in place of `isrg_root_x1.pem` if it is not from Let's Encrypt.
 
 4. Build the project:
    ```bash

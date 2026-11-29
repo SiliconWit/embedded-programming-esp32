@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import EmbeddedProgrammingEsp32Comments from '../../../../components/embedded-programming-esp32/EmbeddedProgrammingEsp32Comments.astro';
 
-A plant dries out while you are away, and the sensor beside it knew for two days. The web server you built for the thermostat cannot help: it answers only when somebody asks, and only inside the local network. A device that must report by itself, to people who are somewhere else, needs a different method. MQTT is that method: the device sends each reading to a server on the internet, and the server passes it to everyone who asked for it. In this lesson you send soil moisture readings and a low-moisture alert through a free MQTT server, encrypted, and you receive settings back. You also learn what "sent" does and does not promise. #ESP32 #MQTT #IoT
+A plant dries out while you are away, and the sensor beside it knew for two days. The web server you built for the thermostat cannot help: it answers only when somebody asks, and only inside the local network. A device that must report by itself, to people who are somewhere else, needs a different method. MQTT is that method: the device sends each reading to a server on the internet, and the server passes it to everyone who asked for it. In this lesson you send soil moisture readings and a low-moisture alert to [siliconwit.io](https://siliconwit.io), our monitoring service, through its MQTT server, encrypted, and you receive settings back. You also learn what "sent" does and does not promise. #ESP32 #MQTT #IoT
 
 ## What We Are Building
 
 <Card title="Plant Soil Moisture Monitor" icon="star">
-A plant monitor. It reads a soil moisture sensor and sends each reading to an MQTT broker, the server that passes messages on (HiveMQ Cloud or EMQX, both with a free plan). When the moisture falls below a threshold that you can change from a distance, it sends an alert. A phone app connected to the same broker shows the readings and the alert. All traffic is encrypted with TLS. If the device disappears, the broker tells the subscribers with a "last will" message.
+A plant monitor. It reads a soil moisture sensor and sends each reading to an MQTT broker, the server that passes messages on (here the broker of siliconwit.io, which has a free plan). When the moisture falls below a threshold that you can change from a distance, the reading says so and the dashboard sends you an alert. The dashboard, on a computer or a phone, shows the readings and the alert. All traffic is encrypted with TLS. If the device goes silent, the dashboard shows it as offline. On a broker you run, a "last will" message does the same job.
 </Card>
 
 **Project specifications:**
@@ -40,14 +40,14 @@ A plant monitor. It reads a soil moisture sensor and sends each reading to an MQ
 | MCU | ESP32 DevKitC |
 | Sensor | Capacitive soil moisture sensor (analog output) |
 | ADC Channel | ADC1 (GPIO36 or GPIO34) |
-| MQTT Broker | HiveMQ Cloud (free tier) or EMQX Cloud |
+| MQTT Broker | mqtt.siliconwit.io (free account), or your own Mosquitto |
 | MQTT Port | 8883 (TLS) |
-| Publish Topic | home/garden/moisture |
-| Alert Topic | home/garden/alert |
-| Command Topic | home/garden/config |
-| QoS | QoS 1 for data, QoS 2 for alerts |
+| Publish Topic | `d/<device id>/t` (JSON with moisture, voltage_mv, low, uptime) |
+| Alert | The `low` field of each reading, and an alert rule on the dashboard |
+| Command Topic | `d/<device id>/c` (commands `interval` and `threshold`), reply on `d/<device id>/k/<session>` |
+| QoS | QoS 1 for readings and replies |
 | Publish Interval | Every 60 seconds (configurable via MQTT command) |
-| Last Will | "sensor-offline" on home/garden/status |
+| Last Will | None on siliconwit.io (the dashboard shows a silent device as offline). On your own broker: "sensor-offline" on `home/garden/status` |
 | Encryption | TLS 1.2 with server certificate verification |
 
 ### Bill of Materials
@@ -90,28 +90,30 @@ MQTT devices never talk to each other directly. Each one connects to the server,
 A broker works like a notice board with named sections: a sender pins a note in a section and leaves, not knowing who reads it, or whether anybody does. The comparison stops here: a note stays on a board, but a broker normally passes a message on at once and keeps no copy, so a later reader sees nothing. (Retained messages and persistent sessions, below, change this.)
 
 ```text
- ┌──────────┐  publish                 ┌──────────┐
- │  ESP32   │  home/garden/moisture    │  Phone   │
- │  sensor  ├───────────┐        ┌────>│  app     │
- └──────────┘           v        │     └──────────┘
-                     ┌──────────┐│  subscribed to
-                     │  Broker  ├┤  home/garden/#
-                     └──────────┘│     ┌──────────┐
-                                 └────>│  Laptop  │
-                                       │  script  │
-                                       └──────────┘
+ ┌──────────┐  publish                 ┌───────────┐
+ │  ESP32   │  d/SWD-XXXXXX/t          │ Dashboard │
+ │  sensor  ├───────────┐        ┌────>│ (laptop   │
+ └──────────┘           v        │     │ or phone) │
+                     ┌──────────┐│     └───────────┘
+                     │  Broker  ├┤
+                     └──────────┘│     ┌───────────┐
+                                 └────>│  Alerts   │
+                                       │ (email,   │
+                                       │  push)    │
+                                       └───────────┘
 ```
 
-A topic is a text with levels separated by forward slashes:
+A topic is a text with levels separated by forward slashes. On siliconwit.io each device has its own fixed topics:
 
 ```
-home/garden/moisture       (soil moisture percentage)
-home/garden/alert          (low moisture warning)
-home/garden/config         (remote configuration commands)
-home/garden/status         (online/offline status)
+d/SWD-XXXXXX/t             (readings, from the device)
+d/SWD-XXXXXX/c             (commands, to the device)
+d/SWD-XXXXXX/k/<session>   (the device's reply to one command)
 ```
 
-A subscriber can use wildcards: `+` matches a single level (`home/+/moisture` matches `home/garden/moisture` and `home/balcony/moisture`), while `#` matches all remaining levels (`home/#` matches everything under `home/`).
+`SWD-XXXXXX` is the Device ID. One reading carries all its values as fields of one JSON object, for example `{"moisture": 62, "low": false}`. On a broker you run, you choose the topic names yourself, for example `home/garden/moisture` for the reading and `home/garden/config` for settings.
+
+On such a broker, a subscriber can use wildcards: `+` matches a single level (`home/+/moisture` matches `home/garden/moisture` and `home/balcony/moisture`), while `#` matches all remaining levels (`home/#` matches everything under `home/`). siliconwit.io refuses wildcards from a device: a device may use only its own topics.
 
 ### Quality of Service (QoS) Levels
 
@@ -123,11 +125,11 @@ A network can lose a message. The quality of service (QoS) says how much effort 
 
 One point is often misunderstood: QoS covers one step of the journey, device to broker or broker to one subscriber, not device to phone. A device that publishes with QoS 2 and gets the confirmation knows that the broker has the message, and nothing about the phone. Each subscriber chooses its own QoS when it subscribes, and a subscriber that is not connected receives nothing, unless it has a persistent session. **Published does not mean received.**
 
-The monitor uses QoS 1 for readings, because a repeated reading does no harm, and QoS 2 for alerts, so that the broker does not get the same alert twice.
+The monitor uses QoS 1 for readings and for its replies to commands, because a repeated message does no harm.
 
 ### Retained Messages
 
-A message published with the retain flag is kept by the broker as the last value of its topic. Each new subscriber gets it at once, even if it was sent hours ago. This suits a status topic: a new subscriber learns immediately whether the sensor is online.
+A message published with the retain flag is kept by the broker as the last value of its topic. Each new subscriber gets it at once, even if it was sent hours ago. This suits a status topic on a broker you run: a new subscriber learns immediately whether the sensor is online. On siliconwit.io you do not need it, because the dashboard stores every reading and shows the last one at once.
 
 ### Clean Sessions vs Persistent Sessions
 
@@ -139,30 +141,46 @@ With `clean_session = false`, the broker keeps the client's subscriptions, and s
 
 A device that loses power cannot say goodbye, so it leaves its goodbye with the broker in advance: when it connects, it gives the broker a "last will" message. If it later disappears without a proper disconnect (power loss, crash, network failure), the broker publishes that message for it, and the subscribers know the device is gone.
 
+siliconwit.io does not accept a last will, because a device may publish only on its own topics. It judges a device by its readings instead: a device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as offline. An alert rule can tell you when that happens.
+
 ## Setting Up a Free MQTT Broker
 
 <InArticleAd />
 
 
-You need a broker that both the ESP32 and your phone can reach over the internet. Several companies offer a free plan. This lesson uses HiveMQ Cloud, whose free plan includes TLS encryption.
+You need a broker that both the ESP32 and your phone can reach over the internet. This lesson uses the broker of siliconwit.io. A free account holds 3 devices, and the broker accepts only TLS connections. To look around first, [siliconwit.io/try](https://siliconwit.io/try) gives you a demo device with no account.
 
 <Steps>
-1. Go to [console.hivemq.cloud](https://console.hivemq.cloud) and create a free account.
+1. Create an account at [siliconwit.io](https://siliconwit.io) and sign in.
 
-2. After signing in, HiveMQ automatically creates a free serverless cluster. Note the cluster URL shown on the dashboard, it looks like `xxxxxxxxxxxxxxxx.s1.eu.hivemq.cloud`.
+2. Click **Add Device**, then **I have hardware**, then **Define my own device**, then **Start from Scratch**.
 
-3. Go to the **Access Management** tab and create a set of credentials (username and password). These credentials authenticate your ESP32 and phone app to the broker.
+3. Name the device, for example "Soil Monitor", and set the **Data Interval** to 10 seconds. The platform drops a reading that comes sooner than this after the one before. The firmware sends one reading every 60 seconds, and the `interval` command can bring that down to 10.
 
-4. Note the connection details:
-   - **Host:** `xxxxxxxxxxxxxxxx.s1.eu.hivemq.cloud`
-   - **Port:** `8883` (TLS)
-   - **Username:** the one you just created
-   - **Password:** the one you just created
+4. In the **Data Fields** section, click **Import**, paste these fields, click **Validate**, then **Import**:
+   ```json
+   [
+     { "name": "moisture", "label": "Soil Moisture", "unit": "%" },
+     { "name": "voltage_mv", "label": "Sensor Voltage", "unit": "mV" },
+     { "name": "low", "label": "Moisture Low", "role": "boolean" },
+     { "name": "uptime", "label": "Uptime", "unit": "s" }
+   ]
+   ```
 
-5. The free tier supports up to 100 connections and 10 GB of traffic per month, which is more than enough for development and small deployments.
+5. In the **Commands** section, add two commands of type **slider**: `interval`, from 10 to 240 (seconds), and `threshold`, from 0 to 100 (percent).
+
+6. Click **Create Device**, then **Confirm & Create Device**. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token** from the device page.
+
+7. Note the connection details:
+   - **Host:** `mqtt.siliconwit.io`
+   - **Port:** `8883` (TLS is required, port 1883 is closed)
+   - **Username and client ID:** your Device ID
+   - **Password:** your Access Token
 </Steps>
 
-**Alternatives:** [SiliconWit.io](https://mqtt.siliconwit.io/), our monitoring service, also accepts MQTT over TLS from devices, but with its own topic names (telemetry on `d/<device id>/t`), so the topics of this lesson must be changed to use it. EMQX Cloud ([www.emqx.com/en/cloud](https://www.emqx.com/en/cloud)) offers a similar free tier. The ESP-IDF code in this lesson works with any standard MQTT broker.
+The token is the password of this one device. Keep it out of code you share. If someone may have seen it, click **Regenerate Token** in the device's **Settings** tab.
+
+**Any MQTT broker works the same.** The ESP-IDF code in this lesson works with any standard MQTT broker, for example your own Mosquitto on a Raspberry Pi or a PC (the [broker lesson](/education/iot-systems/mqtt-broker-setup-secure-connection/) of the IoT course sets one up). Change the host, port, username and password. If your broker's certificate does not come from Let's Encrypt, for example a self-signed one, put its CA certificate in the firmware in place of ISRG Root X1. On your own broker you also choose the topics, and the last will and retained status shown below work as described.
 
 ## ESP-MQTT Client Basics
 
@@ -173,43 +191,37 @@ ESP-IDF includes an MQTT client, ESP-MQTT (the `mqtt` component, header `mqtt_cl
 
 ### Client Configuration
 
-One structure, `esp_mqtt_client_config_t`, holds everything about the connection. The address, username and password below are placeholders. In the complete firmware they come from menuconfig and are never written in the source code:
+One structure, `esp_mqtt_client_config_t`, holds everything about the connection. The Device ID and token below are placeholders. In the complete firmware they come from menuconfig and are never written in the source code:
 
 ```c
 #include "mqtt_client.h"
 
-extern const uint8_t server_cert_pem_start[] asm("_binary_hivemq_server_cert_pem_start");
-extern const uint8_t server_cert_pem_end[]   asm("_binary_hivemq_server_cert_pem_end");
+extern const uint8_t root_ca_pem_start[] asm("_binary_isrg_root_x1_pem_start");
+extern const uint8_t root_ca_pem_end[]   asm("_binary_isrg_root_x1_pem_end");
 
 esp_mqtt_client_config_t mqtt_cfg = {
     .broker = {
         .address = {
-            .uri = "mqtts://xxxxxxxxxxxxxxxx.s1.eu.hivemq.cloud:8883",
+            .uri = "mqtts://mqtt.siliconwit.io:8883",
         },
         .verification = {
-            .certificate = (const char *)server_cert_pem_start,
+            .certificate = (const char *)root_ca_pem_start,
         },
     },
     .credentials = {
-        .username = "your_username",
+        .username = "SWD-XXXXXX",             /* your Device ID */
         .authentication = {
-            .password = "your_password",
+            .password = "your-access-token",  /* your Access Token */
         },
-        .client_id = "esp32-soil-monitor",
+        .client_id = "SWD-XXXXXX",            /* the Device ID again */
     },
     .session = {
-        .last_will = {
-            .topic = "home/garden/status",
-            .msg = "sensor-offline",
-            .msg_len = 14,
-            .qos = 1,
-            .retain = 1,
-        },
+        .keepalive = 60,
     },
 };
 ```
 
-The `mqtts://` at the start of the `uri` selects TLS. The `certificate` field points to a certificate stored inside the firmware, which the TLS section explains. The `last_will` fields are the message that the broker publishes if the ESP32 disappears.
+The `mqtts://` at the start of the `uri` selects TLS. The `certificate` field points to a certificate stored inside the firmware, which the TLS section explains. The `keepalive` of 60 seconds tells the broker how often to expect a sign of life. On a broker you run, you can add a last will here (shown later, in the last will section). Do not set one for siliconwit.io: the broker refuses it and closes the connection.
 
 ### Event Handler
 
@@ -225,11 +237,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
     switch ((esp_mqtt_event_id_t)event_id) {
         case MQTT_EVENT_CONNECTED:
             ESP_LOGI(TAG, "MQTT connected to broker");
-            /* Subscribe to the config topic after connecting */
-            esp_mqtt_client_subscribe(client, "home/garden/config", 1);
-            /* Publish online status with retain flag */
-            esp_mqtt_client_publish(client, "home/garden/status",
-                                     "sensor-online", 0, 1, 1);
+            /* Subscribe to this device's command topic after connecting */
+            esp_mqtt_client_subscribe(client, "d/SWD-XXXXXX/c", 1);
             break;
 
         case MQTT_EVENT_DISCONNECTED:
@@ -275,21 +284,21 @@ esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID,
 esp_mqtt_client_start(client);
 ```
 
-`esp_mqtt_client_start()` creates a task that manages the connection, the TLS setup and the keep-alive (a small packet sent at intervals to show that the client is still there). If the connection drops, the client tries again by itself, every 10 seconds by default (`.network.reconnect_timeout_ms`).
+`esp_mqtt_client_start()` creates a task that manages the connection, the TLS setup and the keep-alive (a small packet sent at intervals to show that the client is still there). If the connection drops, the client tries again by itself, every 10 seconds by default (`.network.reconnect_timeout_ms`). Each new connection brings `MQTT_EVENT_CONNECTED` again, and with it the subscription to `d/SWD-XXXXXX/c`.
 
 ## TLS Configuration
 
 <InArticleAd />
 
 
-Without encryption, anyone on the path between the device and the broker can read the readings, read the password, and send commands in your name. TLS prevents this, and HiveMQ Cloud requires it.
+Without encryption, anyone on the path between the device and the broker can read the readings, read the password, and send commands in your name. TLS prevents this, and siliconwit.io requires it: its port 1883 is closed.
 
 TLS also answers a second question: is this server really the broker, or somebody pretending? The broker proves its identity with a certificate, as a traveller does with a passport: a passport is trusted because a known authority issued it, a certificate because a certificate authority (CA) signed it. The ESP32 carries the CA's own certificate, the root CA certificate, to check the signature. This certificate is public: not a secret and not a password.
 
 ```text
  ┌──────────┐          ┌───────────────┐
  │  ESP32   │          │  MQTT Broker  │
- │          │  TCP     │  (HiveMQ)     │
+ │          │  TCP     │  (siliconwit) │
  │  mbedTLS ├─────────>│  Port 8883    │
  │  Client  │  TLS 1.2 │               │
  │          │<─────────┤  Root CA:     │
@@ -302,30 +311,40 @@ TLS also answers a second question: is this server really the broker, or somebod
 
 ### Obtaining the Root CA Certificate
 
-HiveMQ Cloud's certificate is signed by the authority ISRG Root X1, the CA of Let's Encrypt. Put its root certificate into the firmware:
+The certificate of `mqtt.siliconwit.io` comes from Let's Encrypt, and its chain ends at the root ISRG Root X1. Put that root certificate into the firmware:
 
 <Steps>
-1. Download the ISRG Root X1 certificate in PEM format from [letsencrypt.org/certs/isrgrootx1.pem](https://letsencrypt.org/certs/isrgrootx1.pem). Alternatively, you can export it from your browser by visiting the broker URL and inspecting the certificate chain.
+1. Open [letsencrypt.org/certificates](https://letsencrypt.org/certificates/) and download "ISRG Root X1, self-signed, PEM". The direct link is [letsencrypt.org/certs/isrgrootx1.pem](https://letsencrypt.org/certs/isrgrootx1.pem). The file is text that starts with `-----BEGIN CERTIFICATE-----` and ends with `-----END CERTIFICATE-----`.
 
-2. Save the file as `main/hivemq_server_cert.pem` in your project directory.
+2. Save the file as `main/isrg_root_x1.pem` in your project directory.
 
 3. Tell the build system to embed the certificate by adding it to `CMakeLists.txt`:
    ```cmake
    idf_component_register(SRCS "main.c"
                           INCLUDE_DIRS "."
-                          EMBED_TXTFILES "hivemq_server_cert.pem")
+                          EMBED_TXTFILES "isrg_root_x1.pem")
    ```
 
 4. Reference the embedded certificate in your code using the linker symbols:
    ```c
-   extern const uint8_t server_cert_pem_start[]
-       asm("_binary_hivemq_server_cert_pem_start");
-   extern const uint8_t server_cert_pem_end[]
-       asm("_binary_hivemq_server_cert_pem_end");
+   extern const uint8_t root_ca_pem_start[]
+       asm("_binary_isrg_root_x1_pem_start");
+   extern const uint8_t root_ca_pem_end[]
+       asm("_binary_isrg_root_x1_pem_end");
    ```
 </Steps>
 
-`EMBED_TXTFILES` copies the file into the firmware, and the two symbols mark where it begins and ends. At run time, `server_cert_pem_start` points to the first byte of the certificate.
+`EMBED_TXTFILES` copies the file into the firmware, and the two symbols mark where it begins and ends. At run time, `root_ca_pem_start` points to the first byte of the certificate. The symbol names come from the file name: the dots become underscores.
+
+In an Arduino sketch the same idea takes two lines. Paste the PEM text into a string and give it to `WiFiClientSecure`:
+
+```cpp
+const char ROOT_CA[] = "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n";
+
+secureClient.setCACert(ROOT_CA);
+```
+
+Replace the `...` with the lines of the downloaded file, each line ending in `\n`.
 
 ### What Happens During the TLS Handshake
 
@@ -452,20 +471,23 @@ The payload is the content of a message. MQTT does not care what is in it. JSON 
 
 ### JSON Payload Formatting
 
-For a payload this small, `snprintf` is enough and needs less memory than the cJSON library:
+For a payload this small, `snprintf` is enough and needs less memory than the cJSON library. All values of one reading go in one JSON object, on the device's reading topic `d/<id>/t`. The keys are the field names you set on the dashboard:
 
 ```c
-static void publish_moisture(esp_mqtt_client_handle_t client,
-                              int moisture_pct, int voltage_mv)
+static char s_topic_readings[48];  /* "d/SWD-XXXXXX/t", built at start */
+
+static void publish_reading(esp_mqtt_client_handle_t client,
+                            int moisture_pct, int voltage_mv, bool low)
 {
-    char payload[128];
+    char payload[160];
     snprintf(payload, sizeof(payload),
-             "{\"moisture\":%d,\"voltage_mv\":%d,\"uptime\":%lld}",
-             moisture_pct, voltage_mv,
+             "{\"moisture\":%d,\"voltage_mv\":%d,\"low\":%s,"
+             "\"uptime\":%lld}",
+             moisture_pct, voltage_mv, low ? "true" : "false",
              (long long)(esp_timer_get_time() / 1000000));
 
     int msg_id = esp_mqtt_client_enqueue(client,
-                                          "home/garden/moisture",
+                                          s_topic_readings,
                                           payload, 0,
                                           1,      /* QoS 1 */
                                           0,      /* No retain */
@@ -475,31 +497,32 @@ static void publish_moisture(esp_mqtt_client_handle_t client,
 }
 ```
 
-The function uses `esp_mqtt_client_enqueue()`, not `esp_mqtt_client_publish()`. Publish sends in the task that calls it and can block for up to 10 seconds on a slow network. These functions are called from a timer callback (below), and a timer callback must never block: one esp_timer task runs the timer callbacks of the whole system, including those of other drivers, and a blocked callback delays them all. Enqueue puts the message in the client's outbox (the last argument, `true`, keeps it there until it is sent), and the MQTT task sends it. Both return a message ID, or a negative value on failure. A message ID means only that the client accepted the message for sending: not that the broker has it, and nothing about any subscriber. The last parameter is the retain flag. Readings are not retained here, because an old reading shown as new would mislead.
+The function uses `esp_mqtt_client_enqueue()`, not `esp_mqtt_client_publish()`. Publish sends in the task that calls it and can block for up to 10 seconds on a slow network. These functions are called from a timer callback (below), and a timer callback must never block: one esp_timer task runs the timer callbacks of the whole system, including those of other drivers, and a blocked callback delays them all. Enqueue puts the message in the client's outbox (the last argument, `true`, keeps it there until it is sent), and the MQTT task sends it. Both return a message ID, or a negative value on failure. A message ID means only that the client accepted the message for sending: not that the broker has it, and nothing about any subscriber. The sixth parameter is the retain flag. Readings are not retained here, because an old reading shown as new would mislead.
 
 ### Alert Publishing
 
-When the moisture falls below the threshold, the device publishes an alert on its own topic with QoS 2, so the broker receives it once. Whether your phone shows it depends on the phone: it must be connected and subscribed, or have a persistent session with QoS 1 or 2.
+When the moisture falls below the threshold, the device sets `"low": true` in its next reading. It does not send a second message on another topic, for two reasons. siliconwit.io lets a device publish readings only on `d/<id>/t`, and it stores at most one reading per data interval, so a second message sent at once would be dropped.
+
+The dashboard sends the alert. Under **Automation**, create a rule: when `low` is `true`, send a push notification or an email (Telegram, Slack, Discord, SMS and a signed webhook are also offered). Your phone does not have to be connected at that moment: the platform sees the reading and sends the alert.
+
+The device still decides what "low" means, with a band so that noise does not switch it on and off:
 
 ```c
-static void publish_alert(esp_mqtt_client_handle_t client,
-                           int moisture_pct)
-{
-    char payload[128];
-    snprintf(payload, sizeof(payload),
-             "{\"alert\":\"low_moisture\",\"moisture\":%d,"
-             "\"message\":\"Soil moisture is critically low. "
-             "Water your plant!\"}",
-             moisture_pct);
+static bool s_low = false;
 
-    esp_mqtt_client_enqueue(client,
-                             "home/garden/alert",
-                             payload, 0,
-                             2,      /* QoS 2: exactly once */
-                             0, true);
-    ESP_LOGW(TAG, "ALERT: Low moisture (%d%%)", moisture_pct);
+static void update_low_state(int moisture_pct)
+{
+    if (moisture_pct < s_moisture_threshold && !s_low) {
+        s_low = true;
+        ESP_LOGW(TAG, "ALERT: Low moisture (%d%%)", moisture_pct);
+    } else if (moisture_pct >= s_moisture_threshold + 10) {
+        /* Hysteresis: clear when moisture rises 10 points above threshold */
+        s_low = false;
+    }
 }
 ```
+
+On a broker you run, you can instead publish the alert on its own topic, for example `home/garden/alert` with QoS 2, so that the broker receives it once. Then your phone app must be connected and subscribed when it arrives, or have a persistent session with QoS 1 or 2.
 
 ### Timer-Based Periodic Publishing
 
@@ -511,7 +534,6 @@ static int s_publish_interval_sec = 60;
 static int s_moisture_threshold = 30;
 static esp_timer_handle_t s_publish_timer;
 static bool s_mqtt_connected = false;
-static bool s_alert_sent = false;
 
 static void publish_timer_callback(void *arg)
 {
@@ -520,16 +542,8 @@ static void publish_timer_callback(void *arg)
     int voltage_mv = read_soil_moisture_mv();
     int moisture_pct = voltage_to_moisture_pct(voltage_mv);
 
-    publish_moisture(s_mqtt_client, moisture_pct, voltage_mv);
-
-    /* Send alert if below threshold (only once until recovery) */
-    if (moisture_pct < s_moisture_threshold && !s_alert_sent) {
-        publish_alert(s_mqtt_client, moisture_pct);
-        s_alert_sent = true;
-    } else if (moisture_pct >= s_moisture_threshold + 10) {
-        /* Add hysteresis: recover when moisture rises 10% above threshold */
-        s_alert_sent = false;
-    }
+    update_low_state(moisture_pct);
+    publish_reading(s_mqtt_client, moisture_pct, voltage_mv, s_low);
 }
 
 static void start_publish_timer(void)
@@ -546,31 +560,31 @@ static void start_publish_timer(void)
 }
 ```
 
-The `s_alert_sent` flag stops the same alert at every reading: after one alert, the next is sent only once the moisture has risen 10 points above the threshold and fallen again. With a threshold of 30, the alert is armed again at 40. Without that band, noise of a point or two near 30 would send an alert at almost every crossing.
+The `s_low` state becomes true below the threshold, and false again only once the moisture has risen 10 points above it. With a threshold of 30, it clears at 40. Without that band, noise of a point or two near 30 would switch the field at almost every reading, and the dashboard would alert each time.
 
-Two limits of this firmware follow from the code:
+Three limits of this firmware follow from the code:
 
 - While the broker is not connected, the callback returns at once. Readings taken in that time are not stored and not sent later.
 - The Wi-Fi handler stops after 10 quick tries. A router that is off for a few minutes leaves the monitor offline until it is restarted; the MQTT client's own reconnection cannot help without Wi-Fi. A monitor left alone for weeks needs the growing waits described in the [Wi-Fi lesson](/education/embedded-programming-esp32/wifi-network-configuration/).
-- The alert is sent once. If nobody was subscribed at that moment, nobody receives it. For an alert that matters, a product repeats it until somebody confirms it, or publishes the alert state as a retained message.
+- The alert needs the network. If the device cannot reach the broker, the dashboard hears nothing. It shows the device as offline after 5 minutes, and a rule for a silent device can tell you. Anything that must act at once, such as a pump, belongs in the device's own firmware.
 
 ## Subscribing to Commands
 
 <InArticleAd />
 
 
-The same connection also carries messages to the device. The monitor subscribes to a configuration topic, so you can change its interval and threshold with no new firmware. These are settings only: the device's own code still decides what to do with each reading, and it measures on when the network is down.
+The same connection also carries messages to the device. The monitor subscribes to its command topic, `d/<id>/c`, so you can change its interval and threshold from the dashboard with no new firmware. These are settings only: the device's own code still decides what to do with each reading, and it measures on when the network is down.
 
 ### Subscribe After Connection
 
-Subscribe to the config topic in the handler, each time the client connects:
+Subscribe to the command topic in the handler, each time the client connects:
 
 ```c
+static char s_topic_commands[48];  /* "d/SWD-XXXXXX/c", built at start */
+
 case MQTT_EVENT_CONNECTED:
     ESP_LOGI(TAG, "MQTT connected");
-    esp_mqtt_client_subscribe(client, "home/garden/config", 1);
-    esp_mqtt_client_publish(client, "home/garden/status",
-                             "sensor-online", 0, 1, 1);
+    esp_mqtt_client_subscribe(client, s_topic_commands, 1);
     s_mqtt_connected = true;
     break;
 ```
@@ -583,9 +597,9 @@ A message on a subscribed topic arrives as `MQTT_EVENT_DATA`. The topic and the 
 case MQTT_EVENT_DATA: {
     /* Null-terminate the topic and data for string operations */
     char topic[64];
-    char data[128];
+    char data[512];
     int topic_len = event->topic_len < 63 ? event->topic_len : 63;
-    int data_len = event->data_len < 127 ? event->data_len : 127;
+    int data_len = event->data_len < 511 ? event->data_len : 511;
     memcpy(topic, event->topic, topic_len);
     topic[topic_len] = '\0';
     memcpy(data, event->data, data_len);
@@ -593,68 +607,102 @@ case MQTT_EVENT_DATA: {
 
     ESP_LOGI(TAG, "Message on [%s]: %s", topic, data);
 
-    if (strcmp(topic, "home/garden/config") == 0) {
-        process_config_command(data);
+    if (strcmp(topic, s_topic_commands) == 0) {
+        process_command(data);
     }
     break;
 }
 ```
 
-The `process_config_command` function uses cJSON to parse the incoming JSON. The expected format is:
+A slider on the dashboard sends one command for each change. Each command is one JSON object:
 
 ```json
-{"interval": 30, "threshold": 25}
+{"command": "interval", "value": 30, "session": "6f1c2e4a-9b7d-4c1e-8a52-3d0f6b2c9e11", "timeout": 30}
 ```
 
-Either field can be omitted, and only the provided fields are updated:
+The real message also carries `timestamp` and `source`, which this firmware does not use. The `process_command` function uses cJSON to read it, checks the value, and replies on `d/<id>/k/<session>`:
 
 ```c
 #include "cJSON.h"
 
-static void process_config_command(const char *json_str)
+static void send_reply(const char *session, bool ok, const char *message)
+{
+    char topic[96];
+    char payload[128];
+    snprintf(topic, sizeof(topic), "d/%s/k/%s", MQTT_DEVICE_ID, session);
+    if (ok) {
+        snprintf(payload, sizeof(payload), "{\"status\":\"ok\"}");
+    } else {
+        snprintf(payload, sizeof(payload),
+                 "{\"status\":\"error\",\"message\":\"%s\"}", message);
+    }
+    esp_mqtt_client_enqueue(s_mqtt_client, topic, payload, 0, 1, 0, true);
+}
+
+static void process_command(const char *json_str)
 {
     cJSON *root = cJSON_Parse(json_str);
     if (root == NULL) {
-        ESP_LOGE(TAG, "Failed to parse config JSON");
+        ESP_LOGE(TAG, "Failed to parse command JSON");
         return;
     }
 
-    cJSON *interval = cJSON_GetObjectItem(root, "interval");
-    if (cJSON_IsNumber(interval) && interval->valueint >= 5
-        && interval->valueint <= 3600) {
-        s_publish_interval_sec = interval->valueint;
+    cJSON *command = cJSON_GetObjectItem(root, "command");
+    cJSON *value   = cJSON_GetObjectItem(root, "value");
+    cJSON *session = cJSON_GetObjectItem(root, "session");
+    bool ok = false;
+    const char *message = "unknown command";
 
-        /* Restart the timer with the new interval */
-        esp_timer_stop(s_publish_timer);
-        esp_timer_start_periodic(s_publish_timer,
-                                  s_publish_interval_sec * 1000000ULL);
-        ESP_LOGI(TAG, "Publish interval changed to %d sec",
-                 s_publish_interval_sec);
+    if (!cJSON_IsString(command)) {
+        cJSON_Delete(root);
+        return;
     }
 
-    cJSON *threshold = cJSON_GetObjectItem(root, "threshold");
-    if (cJSON_IsNumber(threshold) && threshold->valueint >= 0
-        && threshold->valueint <= 100) {
-        s_moisture_threshold = threshold->valueint;
-        s_alert_sent = false;  /* Re-evaluate with new threshold */
-        ESP_LOGI(TAG, "Moisture threshold changed to %d%%",
-                 s_moisture_threshold);
+    if (strcmp(command->valuestring, "interval") == 0) {
+        if (cJSON_IsNumber(value) && value->valueint >= 10
+            && value->valueint <= 240) {
+            s_publish_interval_sec = value->valueint;
+
+            /* Restart the timer with the new interval */
+            esp_timer_stop(s_publish_timer);
+            esp_timer_start_periodic(s_publish_timer,
+                                      s_publish_interval_sec * 1000000ULL);
+            ESP_LOGI(TAG, "Publish interval changed to %d sec",
+                     s_publish_interval_sec);
+            ok = true;
+        } else {
+            message = "interval must be 10 to 240 seconds";
+        }
+    } else if (strcmp(command->valuestring, "threshold") == 0) {
+        if (cJSON_IsNumber(value) && value->valueint >= 0
+            && value->valueint <= 100) {
+            s_moisture_threshold = value->valueint;
+            s_low = false;  /* Decide again at the next reading */
+            ESP_LOGI(TAG, "Moisture threshold changed to %d%%",
+                     s_moisture_threshold);
+            ok = true;
+        } else {
+            message = "threshold must be 0 to 100 percent";
+        }
     }
 
+    if (cJSON_IsString(session)) {
+        send_reply(session->valuestring, ok, message);
+    }
     cJSON_Delete(root);
 }
 ```
 
-The function checks every value before use: the interval must be 5 to 3600 seconds and the threshold 0 to 100 percent; a value outside the range is ignored. A device must never trust a command only because it arrived. When the interval changes, the timer is stopped and started again with the new period.
+The function checks every value before use: the interval must be 10 to 240 seconds and the threshold 0 to 100 percent. A value outside the range is refused, and the reply says why. A device must never trust a command only because it arrived. The lower limit matches the data interval of 10 seconds set on the dashboard. The upper limit keeps the readings closer together than the 5 minutes after which the dashboard shows the device as offline. When the interval changes, the timer is stopped and started again with the new period.
 
-A command has the same problem as an alert: publishing it does not prove the device received it. The new settings live in RAM and are lost at a restart, and the serial log line is this firmware's only confirmation.
+A command has the same problem as an alert: publishing it does not prove the device received it. The reply closes this gap. Without a reply, the dashboard shows the command only as **Sent**. With `{"status":"ok"}` within the `timeout` of 30 seconds, it shows **Confirmed by the device**; with `{"status":"error","message":"..."}`, it shows the failure. A reply proves that the device received and accepted the value, nothing more. The new settings live in RAM and are lost at a restart.
 
 ## Last Will and Testament in Detail
 
 <InArticleAd />
 
 
-The last will is part of the client configuration, so the broker receives it at the moment of connection.
+This section is for a broker you run, such as your own Mosquitto. siliconwit.io refuses a last will and shows a silent device as offline instead, as the end of this section explains. The last will is part of the client configuration, so the broker receives it at the moment of connection.
 
 ### Configuration
 
@@ -677,28 +725,32 @@ The `retain = 1` matters. The status topic then always holds the last status, "s
 1. The ESP32 connects to the broker. During the CONNECT handshake, it registers the LWT: topic `home/garden/status`, message `sensor-offline`, QoS 1, retain.
 2. Once connected, the ESP32 publishes `sensor-online` to `home/garden/status` with retain. This overwrites any previous retained message on that topic.
 3. The sensor operates normally, publishing moisture readings.
-4. If the ESP32 loses power or the network drops, the broker stops receiving packets from it. The broker waits for 1.5 times the keep-alive interval (ESP-MQTT uses 120 seconds by default, so $1.5 \times 120\,\text{s} = 180\,\text{s}$) and then treats the client as lost.
+4. If the ESP32 loses power or the network drops, the broker stops receiving packets from it. The broker waits for 1.5 times the keep-alive interval (60 seconds in this lesson's configuration, so $1.5 \times 60\,\text{s} = 90\,\text{s}$; without `.keepalive`, ESP-MQTT uses 120 seconds) and then treats the client as lost.
 5. The broker publishes the LWT message `sensor-offline` to `home/garden/status` with retain.
 6. Any subscriber on that topic receives the offline notification. New subscribers see it immediately because it is retained.
 7. When the ESP32 reconnects, it publishes `sensor-online` again, overwriting the offline message.
 
-Note the delay in step 4: for up to 3 minutes after the device has gone, the status still says "sensor-online". The status tells you that a device was alive recently, not that it is alive now.
+Note the delay in step 4: for up to 90 seconds after the device has gone, the status still says "sensor-online". The status tells you that a device was alive recently, not that it is alive now.
+
+### On siliconwit.io
+
+The dashboard does this job from the readings. A device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as offline. With a data interval of 10 seconds, that is 5 minutes. Under **Automation** you can add a rule for a device that stops reporting, to be told by email or push. The same limit applies here: "offline" means "no reading for a while", not a fact about this moment.
 
 ## Complete Firmware
 
 <InArticleAd />
 
 
-This is the complete `main.c`: Wi-Fi, MQTT with TLS, the sensor, the timer, the alert, the commands and the last will.
+This is the complete `main.c`: Wi-Fi, MQTT with TLS, the sensor, the timer, the low-moisture state, and the commands with their replies.
 
 ```c
 /* main.c -- Plant Soil Moisture Monitor with MQTT
  *
  * ESP-IDF v5.x project.
  * Reads a capacitive soil moisture sensor via ADC1, publishes readings
- * to a TLS-secured MQTT broker, sends alerts on low moisture, and
- * accepts configuration changes (interval, threshold) via MQTT commands.
- * Last will message notifies subscribers if the device goes offline.
+ * as JSON on d/<id>/t to a TLS-secured MQTT broker (mqtt.siliconwit.io),
+ * marks low moisture in each reading, and accepts the commands
+ * "interval" and "threshold" on d/<id>/c, with a reply on d/<id>/k/<session>.
  */
 
 #include <string.h>
@@ -728,16 +780,10 @@ static const char *TAG = "soil_mqtt";
 #define WIFI_SSID      CONFIG_WIFI_SSID
 #define WIFI_PASSWORD  CONFIG_WIFI_PASSWORD
 
-/* MQTT broker (set via menuconfig) */
+/* MQTT broker and device login (set via menuconfig) */
 #define MQTT_BROKER_URI   CONFIG_MQTT_BROKER_URI
-#define MQTT_USERNAME     CONFIG_MQTT_USERNAME
-#define MQTT_PASSWORD     CONFIG_MQTT_PASSWORD
-
-/* MQTT topics */
-#define TOPIC_MOISTURE    "home/garden/moisture"
-#define TOPIC_ALERT       "home/garden/alert"
-#define TOPIC_CONFIG      "home/garden/config"
-#define TOPIC_STATUS      "home/garden/status"
+#define MQTT_DEVICE_ID    CONFIG_MQTT_DEVICE_ID     /* username and client ID */
+#define MQTT_ACCESS_TOKEN CONFIG_MQTT_ACCESS_TOKEN  /* password */
 
 /* ADC calibration values (adjust for your sensor) */
 #define DRY_VALUE_MV      2700
@@ -746,13 +792,15 @@ static const char *TAG = "soil_mqtt";
 /* Defaults */
 #define DEFAULT_INTERVAL_SEC  60
 #define DEFAULT_THRESHOLD_PCT 30
+#define MIN_INTERVAL_SEC      10   /* matches the data interval on the dashboard */
+#define MAX_INTERVAL_SEC      240  /* below the 5 minutes that count as offline */
 #define MAX_WIFI_RETRY        10
 
-/* Embedded broker CA certificate */
-extern const uint8_t server_cert_pem_start[]
-    asm("_binary_hivemq_server_cert_pem_start");
-extern const uint8_t server_cert_pem_end[]
-    asm("_binary_hivemq_server_cert_pem_end");
+/* Embedded root CA certificate (ISRG Root X1) */
+extern const uint8_t root_ca_pem_start[]
+    asm("_binary_isrg_root_x1_pem_start");
+extern const uint8_t root_ca_pem_end[]
+    asm("_binary_isrg_root_x1_pem_end");
 
 /* ---------- Global state ---------- */
 
@@ -763,13 +811,17 @@ static EventGroupHandle_t s_wifi_event_group;
 static esp_mqtt_client_handle_t s_mqtt_client = NULL;
 static bool s_mqtt_connected = false;
 
+/* Topics of this device, built from the Device ID in mqtt_init() */
+static char s_topic_readings[48];   /* d/<id>/t */
+static char s_topic_commands[48];   /* d/<id>/c */
+
 static adc_oneshot_unit_handle_t s_adc_handle;
 static adc_cali_handle_t s_cali_handle;
 
 static esp_timer_handle_t s_publish_timer;
 static int s_publish_interval_sec = DEFAULT_INTERVAL_SEC;
 static int s_moisture_threshold = DEFAULT_THRESHOLD_PCT;
-static bool s_alert_sent = false;
+static bool s_low = false;
 
 static int s_wifi_retry_count = 0;
 
@@ -833,35 +885,32 @@ static int voltage_to_moisture_pct(int voltage_mv)
 
 /* ---------- MQTT publish helpers ---------- */
 
-static void publish_moisture(int moisture_pct, int voltage_mv)
+static void publish_reading(int moisture_pct, int voltage_mv, bool low)
 {
-    char payload[128];
+    char payload[160];
     snprintf(payload, sizeof(payload),
-             "{\"moisture\":%d,\"voltage_mv\":%d,\"uptime\":%lld}",
-             moisture_pct, voltage_mv,
+             "{\"moisture\":%d,\"voltage_mv\":%d,\"low\":%s,"
+             "\"uptime\":%lld}",
+             moisture_pct, voltage_mv, low ? "true" : "false",
              (long long)(esp_timer_get_time() / 1000000));
 
     /* enqueue, not publish: this runs in a timer callback, which must not block */
     int msg_id = esp_mqtt_client_enqueue(s_mqtt_client,
-                                          TOPIC_MOISTURE,
+                                          s_topic_readings,
                                           payload, 0,
                                           1, 0, true);
-    ESP_LOGI(TAG, "Published: moisture=%d%%, voltage=%d mV, msg_id=%d",
-             moisture_pct, voltage_mv, msg_id);
+    ESP_LOGI(TAG, "Published: moisture=%d%%, voltage=%d mV, low=%d, msg_id=%d",
+             moisture_pct, voltage_mv, low, msg_id);
 }
 
-static void publish_alert(int moisture_pct)
+static void update_low_state(int moisture_pct)
 {
-    char payload[128];
-    snprintf(payload, sizeof(payload),
-             "{\"alert\":\"low_moisture\",\"moisture\":%d,"
-             "\"message\":\"Soil moisture is critically low. "
-             "Water your plant!\"}",
-             moisture_pct);
-
-    esp_mqtt_client_enqueue(s_mqtt_client, TOPIC_ALERT,
-                             payload, 0, 2, 0, true);
-    ESP_LOGW(TAG, "ALERT: Low moisture (%d%%)", moisture_pct);
+    if (moisture_pct < s_moisture_threshold && !s_low) {
+        s_low = true;
+        ESP_LOGW(TAG, "ALERT: Low moisture (%d%%)", moisture_pct);
+    } else if (moisture_pct >= s_moisture_threshold + 10) {
+        s_low = false;
+    }
 }
 
 /* ---------- Publish timer callback ---------- */
@@ -873,14 +922,8 @@ static void publish_timer_callback(void *arg)
     int voltage_mv = read_soil_moisture_mv();
     int moisture_pct = voltage_to_moisture_pct(voltage_mv);
 
-    publish_moisture(moisture_pct, voltage_mv);
-
-    if (moisture_pct < s_moisture_threshold && !s_alert_sent) {
-        publish_alert(moisture_pct);
-        s_alert_sent = true;
-    } else if (moisture_pct >= s_moisture_threshold + 10) {
-        s_alert_sent = false;
-    }
+    update_low_state(moisture_pct);
+    publish_reading(moisture_pct, voltage_mv, s_low);
 }
 
 static void start_publish_timer(void)
@@ -896,36 +939,71 @@ static void start_publish_timer(void)
              s_publish_interval_sec);
 }
 
-/* ---------- Config command processing ---------- */
+/* ---------- Command processing ---------- */
 
-static void process_config_command(const char *json_str)
+static void send_reply(const char *session, bool ok, const char *message)
+{
+    char topic[96];
+    char payload[128];
+    snprintf(topic, sizeof(topic), "d/%s/k/%s", MQTT_DEVICE_ID, session);
+    if (ok) {
+        snprintf(payload, sizeof(payload), "{\"status\":\"ok\"}");
+    } else {
+        snprintf(payload, sizeof(payload),
+                 "{\"status\":\"error\",\"message\":\"%s\"}", message);
+    }
+    esp_mqtt_client_enqueue(s_mqtt_client, topic, payload, 0, 1, 0, true);
+}
+
+static void process_command(const char *json_str)
 {
     cJSON *root = cJSON_Parse(json_str);
     if (root == NULL) {
-        ESP_LOGE(TAG, "Failed to parse config JSON");
+        ESP_LOGE(TAG, "Failed to parse command JSON");
         return;
     }
 
-    cJSON *interval = cJSON_GetObjectItem(root, "interval");
-    if (cJSON_IsNumber(interval) && interval->valueint >= 5
-        && interval->valueint <= 3600) {
-        s_publish_interval_sec = interval->valueint;
-        esp_timer_stop(s_publish_timer);
-        esp_timer_start_periodic(s_publish_timer,
-                                  (uint64_t)s_publish_interval_sec * 1000000ULL);
-        ESP_LOGI(TAG, "Publish interval changed to %d sec",
-                 s_publish_interval_sec);
+    cJSON *command = cJSON_GetObjectItem(root, "command");
+    cJSON *value   = cJSON_GetObjectItem(root, "value");
+    cJSON *session = cJSON_GetObjectItem(root, "session");
+    bool ok = false;
+    const char *message = "unknown command";
+
+    if (!cJSON_IsString(command)) {
+        cJSON_Delete(root);
+        return;
     }
 
-    cJSON *threshold = cJSON_GetObjectItem(root, "threshold");
-    if (cJSON_IsNumber(threshold) && threshold->valueint >= 0
-        && threshold->valueint <= 100) {
-        s_moisture_threshold = threshold->valueint;
-        s_alert_sent = false;
-        ESP_LOGI(TAG, "Moisture threshold changed to %d%%",
-                 s_moisture_threshold);
+    if (strcmp(command->valuestring, "interval") == 0) {
+        if (cJSON_IsNumber(value) && value->valueint >= MIN_INTERVAL_SEC
+            && value->valueint <= MAX_INTERVAL_SEC) {
+            s_publish_interval_sec = value->valueint;
+            esp_timer_stop(s_publish_timer);
+            esp_timer_start_periodic(s_publish_timer,
+                                      (uint64_t)s_publish_interval_sec * 1000000ULL);
+            ESP_LOGI(TAG, "Publish interval changed to %d sec",
+                     s_publish_interval_sec);
+            ok = true;
+        } else {
+            message = "interval must be 10 to 240 seconds";
+        }
+    } else if (strcmp(command->valuestring, "threshold") == 0) {
+        if (cJSON_IsNumber(value) && value->valueint >= 0
+            && value->valueint <= 100) {
+            s_moisture_threshold = value->valueint;
+            s_low = false;
+            ESP_LOGI(TAG, "Moisture threshold changed to %d%%",
+                     s_moisture_threshold);
+            ok = true;
+        } else {
+            message = "threshold must be 0 to 100 percent";
+        }
     }
 
+    /* Reply within the command's timeout (30 s), so the dashboard can confirm it */
+    if (cJSON_IsString(session)) {
+        send_reply(session->valuestring, ok, message);
+    }
     cJSON_Delete(root);
 }
 
@@ -943,12 +1021,8 @@ static void mqtt_event_handler(void *handler_args,
             ESP_LOGI(TAG, "MQTT connected to broker");
             s_mqtt_connected = true;
 
-            /* Publish online status with retain */
-            esp_mqtt_client_publish(s_mqtt_client, TOPIC_STATUS,
-                                     "sensor-online", 0, 1, 1);
-
-            /* Subscribe to configuration commands */
-            esp_mqtt_client_subscribe(s_mqtt_client, TOPIC_CONFIG, 1);
+            /* Subscribe to commands again after every (re)connection */
+            esp_mqtt_client_subscribe(s_mqtt_client, s_topic_commands, 1);
             break;
 
         case MQTT_EVENT_DISCONNECTED:
@@ -968,9 +1042,9 @@ static void mqtt_event_handler(void *handler_args,
 
         case MQTT_EVENT_DATA: {
             char topic[64];
-            char data[256];
+            char data[512];
             int tlen = event->topic_len < 63 ? event->topic_len : 63;
-            int dlen = event->data_len < 255 ? event->data_len : 255;
+            int dlen = event->data_len < 511 ? event->data_len : 511;
             memcpy(topic, event->topic, tlen);
             topic[tlen] = '\0';
             memcpy(data, event->data, dlen);
@@ -978,8 +1052,8 @@ static void mqtt_event_handler(void *handler_args,
 
             ESP_LOGI(TAG, "Received [%s]: %s", topic, data);
 
-            if (strcmp(topic, TOPIC_CONFIG) == 0) {
-                process_config_command(data);
+            if (strcmp(topic, s_topic_commands) == 0) {
+                process_command(data);
             }
             break;
         }
@@ -1005,30 +1079,32 @@ static void mqtt_event_handler(void *handler_args,
 
 static void mqtt_init(void)
 {
+    /* This device's own topics; the broker refuses any other */
+    snprintf(s_topic_readings, sizeof(s_topic_readings),
+             "d/%s/t", MQTT_DEVICE_ID);
+    snprintf(s_topic_commands, sizeof(s_topic_commands),
+             "d/%s/c", MQTT_DEVICE_ID);
+
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker = {
             .address = {
                 .uri = MQTT_BROKER_URI,
             },
             .verification = {
-                .certificate = (const char *)server_cert_pem_start,
+                .certificate = (const char *)root_ca_pem_start,
             },
         },
         .credentials = {
-            .username = MQTT_USERNAME,
+            .username = MQTT_DEVICE_ID,
             .authentication = {
-                .password = MQTT_PASSWORD,
+                .password = MQTT_ACCESS_TOKEN,
             },
-            .client_id = "esp32-soil-monitor",
+            .client_id = MQTT_DEVICE_ID,
         },
         .session = {
-            .last_will = {
-                .topic = TOPIC_STATUS,
-                .msg = "sensor-offline",
-                .msg_len = 14,
-                .qos = 1,
-                .retain = 1,
-            },
+            .keepalive = 60,
+            /* On your own broker you may add .last_will here.
+             * siliconwit.io refuses a last will. */
         },
     };
 
@@ -1156,11 +1232,11 @@ The firmware has five parts:
 
 2. The Wi-Fi part joins the network as a station and reconnects up to 10 times. `wifi_init()` waits for an IP address, so MQTT starts only when the network is ready.
 
-3. The MQTT part sets up TLS, the broker login and the last will. At each connection it publishes "sensor-online" (retained) and subscribes to the config topic.
+3. The MQTT part builds the device's topics from its Device ID, and sets up TLS, the login and a keep-alive of 60 seconds. At each connection it subscribes to `d/<id>/c` again.
 
-4. The timer runs every `s_publish_interval_sec` seconds. It reads the sensor, puts the reading in the outbox with QoS 1 for the MQTT task to send, and decides whether to send the alert with QoS 2.
+4. The timer runs every `s_publish_interval_sec` seconds. It reads the sensor, updates the low state, and puts one JSON reading on `d/<id>/t` in the outbox with QoS 1 for the MQTT task to send.
 
-5. The config part parses the JSON from the config topic, checks `interval` and `threshold`, and restarts the timer.
+5. The command part parses each command from `d/<id>/c`, checks `interval` or `threshold`, restarts the timer if needed, and replies on `d/<id>/k/<session>`.
 
 ## CMakeLists.txt and Kconfig Files
 
@@ -1180,7 +1256,7 @@ project(soil-moisture-mqtt)
 ```cmake
 idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "."
-                       EMBED_TXTFILES "hivemq_server_cert.pem")
+                       EMBED_TXTFILES "isrg_root_x1.pem")
 ```
 
 The `EMBED_TXTFILES` directive embeds the broker's root CA certificate into the firmware binary.
@@ -1204,22 +1280,24 @@ menu "Soil Moisture MQTT Configuration"
 
     config MQTT_BROKER_URI
         string "MQTT Broker URI"
-        default "mqtts://your-cluster.s1.eu.hivemq.cloud:8883"
+        default "mqtts://mqtt.siliconwit.io:8883"
         help
             Full URI of the MQTT broker, including scheme and port.
             Use mqtts:// for TLS connections on port 8883.
+            For your own Mosquitto, put its address here.
 
-    config MQTT_USERNAME
-        string "MQTT Username"
-        default "esp32user"
+    config MQTT_DEVICE_ID
+        string "Device ID"
+        default "SWD-XXXXXX"
         help
-            Username for MQTT broker authentication.
+            The Device ID from the device page on siliconwit.io.
+            Used as the MQTT username, the client ID and in the topics.
 
-    config MQTT_PASSWORD
-        string "MQTT Password"
-        default "esp32pass"
+    config MQTT_ACCESS_TOKEN
+        string "Access Token"
+        default "your-access-token"
         help
-            Password for MQTT broker authentication.
+            The Access Token from the device page. It is the MQTT password.
 
 endmenu
 ```
@@ -1233,7 +1311,7 @@ endmenu
     - CMakeLists.txt
     - Kconfig.projbuild
     - main.c
-    - hivemq_server_cert.pem
+    - isrg_root_x1.pem
 </FileTree>
 
 ## Building and Flashing
@@ -1246,12 +1324,12 @@ endmenu
    ```bash
    mkdir -p soil-moisture-mqtt/main
    ```
-   Place the top-level `CMakeLists.txt` in `soil-moisture-mqtt/`, and place `CMakeLists.txt`, `Kconfig.projbuild`, `main.c`, and `hivemq_server_cert.pem` in `soil-moisture-mqtt/main/`.
+   Place the top-level `CMakeLists.txt` in `soil-moisture-mqtt/`, and place `CMakeLists.txt`, `Kconfig.projbuild`, `main.c`, and `isrg_root_x1.pem` in `soil-moisture-mqtt/main/`.
 
 2. Download the root CA certificate:
    ```bash
    cd soil-moisture-mqtt/main
-   wget https://letsencrypt.org/certs/isrgrootx1.pem -O hivemq_server_cert.pem
+   wget https://letsencrypt.org/certs/isrgrootx1.pem -O isrg_root_x1.pem
    ```
 
 3. Set the target chip:
@@ -1264,7 +1342,7 @@ endmenu
    ```bash
    idf.py menuconfig
    ```
-   Navigate to **Soil Moisture MQTT Configuration** and enter your Wi-Fi SSID, Wi-Fi password, MQTT broker URI, MQTT username, and MQTT password.
+   Navigate to **Soil Moisture MQTT Configuration** and enter your Wi-Fi SSID, Wi-Fi password, the MQTT broker URI (`mqtts://mqtt.siliconwit.io:8883` is already set), your Device ID and your Access Token.
 
 5. Build the project:
    ```bash
@@ -1283,52 +1361,61 @@ endmenu
    I (462) soil_mqtt: ADC1 channel 0 (GPIO 36) initialized
    I (468) soil_mqtt: Wi-Fi initialized, connecting to MyNetwork
    I (3842) soil_mqtt: Got IP: 192.168.1.105
-   I (3843) soil_mqtt: MQTT client started, connecting to mqtts://xxxx.s1.eu.hivemq.cloud:8883
+   I (3843) soil_mqtt: MQTT client started, connecting to mqtts://mqtt.siliconwit.io:8883
    I (3844) soil_mqtt: Publish timer started, interval=60 sec
    I (3845) soil_mqtt: Initialization complete
    I (3846) soil_mqtt: Publishing every 60 sec, threshold=30%
    I (5124) soil_mqtt: MQTT connected to broker
    I (5125) soil_mqtt: Subscribed to topic, msg_id=12345
-   I (63845) soil_mqtt: Published: moisture=62%, voltage=1770 mV, msg_id=2
+   I (63845) soil_mqtt: Published: moisture=62%, voltage=1770 mV, low=0, msg_id=2
    ```
 
 8. Press `Ctrl+]` to exit the serial monitor.
 </Steps>
 
-## Testing with MQTT Explorer
+## Testing on the Dashboard
 
 <InArticleAd />
 
 
-The serial log shows what the device sent. To see what the broker received, connect a second client. MQTT Explorer is a free desktop program that shows every message on a broker as it arrives.
+The serial log shows what the device sent. The dashboard shows what the platform received.
 
 <Steps>
-1. Download MQTT Explorer from [mqtt-explorer.com](http://mqtt-explorer.com/) (available for Windows, macOS, and Linux).
+1. Open your device page on siliconwit.io. A reading arrives every 60 seconds. Each field has its own live chart, `low` shows as an on or off badge, and the table lists every reading. You can export them as CSV or JSON.
 
-2. Open the application and create a new connection:
-   - **Name:** HiveMQ Cloud
-   - **Host:** your cluster URL (e.g., `xxxxxxxxxxxxxxxx.s1.eu.hivemq.cloud`)
+2. Under **Automation**, create a rule: when `low` is `true`, send a push notification or an email. Add a second rule for this device going silent.
+
+3. To test remote configuration, open the **Control** tab and set the `interval` slider to 10. The ESP32 serial monitor logs the change, the command shows **Confirmed by the device**, and readings now arrive every 10 seconds instead of 60.
+
+4. Set `threshold` to 80, above the present moisture. The next reading carries `"low": true` and your alert rule sends the alert. Set it back to 30.
+
+5. To test the offline mark, unplug the ESP32 USB cable. About 5 minutes after the last reading, the dashboard shows the device as offline, and the rule for a silent device tells you.
+</Steps>
+
+### Debugging with MQTT Explorer
+
+MQTT Explorer ([mqtt-explorer.com](http://mqtt-explorer.com/), for Windows, macOS and Linux) is a free desktop program that shows MQTT messages as they arrive and lets you publish by hand. On siliconwit.io it can stand in for the device, so you can check the login and the JSON before you flash anything:
+
+<Steps>
+1. Switch the ESP32 off. A device has one connection at a time: a second client with the same client ID closes the first.
+
+2. In MQTT Explorer, create a new connection:
+   - **Name:** siliconwit.io
+   - **Host:** `mqtt.siliconwit.io`
    - **Port:** 8883
    - **Protocol:** mqtt://
-   - **Username:** the same credentials you created earlier
-   - **Password:** the same password
+   - **Username:** your Device ID
+   - **Password:** your Access Token
    - Turn on the **Encryption (tls)** switch (the app does not enable TLS by itself for port 8883)
 
-3. Click **Connect**. The left panel shows a tree of all topics on the broker.
+3. Click **Advanced**. Set the **Client ID** to your Device ID. Delete the default subscriptions `#` and `$SYS/#`, and add `d/SWD-XXXXXX/c` (with your Device ID). The broker closes the connection of a device that subscribes to a wildcard.
 
-4. Expand `home` then `garden`. You should see:
-   - `moisture`: JSON payloads arriving at your configured interval
-   - `status`: shows "sensor-online" (retained message)
-   - `config`: empty until you publish a command
+4. Click **Connect**. Publish `{"moisture": 50, "voltage_mv": 1950, "low": false}` to `d/SWD-XXXXXX/t`. The reading appears on the dashboard.
 
-5. To test remote configuration, click on the **Publish** section at the bottom. Set the topic to `home/garden/config` and enter this payload:
-   ```json
-   {"interval": 10, "threshold": 50}
-   ```
-   Click Publish. The ESP32 serial monitor should log the config change, and you will see messages arriving every 10 seconds instead of 60.
-
-6. To test the last will, unplug the ESP32 USB cable. After the broker's keep-alive timeout expires (1.5 times the keep-alive interval, so about 180 seconds with the ESP-MQTT default of 120 seconds), the `home/garden/status` topic changes from "sensor-online" to "sensor-offline".
+5. Move a slider in the **Control** tab. The command arrives in MQTT Explorer under `d/SWD-XXXXXX/c`, with its `session`. To confirm it, publish `{"status":"ok"}` to `d/SWD-XXXXXX/k/<session>` within 30 seconds.
 </Steps>
+
+A device may read only its own command topic, so on siliconwit.io MQTT Explorer cannot watch the readings that the ESP32 sends. The dashboard does that. On your own Mosquitto it can: subscribe to `#` to see every message. Once you have added the last will and the "sensor-online" status from the last will section, test it by unplugging the ESP32. After 1.5 times the keep-alive (90 seconds here), the `home/garden/status` topic changes from "sensor-online" to "sensor-offline".
 
 ### Check it
 
@@ -1336,14 +1423,14 @@ A message on the broker proves the link, not the measurement. Check both:
 
 1. **The voltage.** Measure GPIO 36 to GND with a multimeter while the log prints a reading. The two should agree within about 50 mV between 150 and 2450 mV, the range in which the ADC is specified. A larger difference means the calibration did not load; a reading of 0 mV with a real voltage on the pin means the conversion failed.
 2. **The percentage.** Put the measured millivolts into the formula by hand: 1770 mV must give 62 percent with the end points of this lesson. Then water the pot: the reading must rise within one interval and fall back slowly over the following days.
-3. **The count.** In MQTT Explorer, count the readings that arrive in 10 minutes at the 60 second interval: 10. Fewer means readings were lost while the client was not connected (the first limit listed under periodic publishing). Time the last will too: from the moment you unplug, it arrives within about 1 to 3 minutes, depending on when the device last sent a packet.
+3. **The count.** In the dashboard's table, count the readings stored in 10 minutes at the 60 second interval: 10. Fewer means readings were lost while the client was not connected (the first limit listed under periodic publishing). Time the offline mark too: from the moment you unplug, it appears after about 5 minutes.
 
-### Alternative: Phone MQTT Apps
+### On Your Phone
 
-To test from a phone, install a free MQTT app: IoT MQTT Panel or MQTT Dashboard on Android, MQTTool or EasyMQTT on iOS. Connect to the same broker with the same login, subscribe to `home/garden/#` to see every message of the sensor, and publish to `home/garden/config` to change the settings. In IoT MQTT Panel you can add a gauge for `home/garden/moisture` that reads the `moisture` field.
+Open siliconwit.io in your phone's browser and install it as an app (the browser offers "Add to Home Screen" or "Install"). The dashboard is then the phone screen of this monitor: it shows the charts, receives the push alerts, and its sliders send the `interval` and `threshold` commands on `d/<id>/c`. You need no separate MQTT app. To let another person see the readings with no account, turn on the public device page.
 
 :::tip[Instrument it]
-Publish the value that matters (a temperature, a vibration level, an event) and not every raw sample. Give topics a clear order such as `site/machine/metric`, retain the last status so that a new client sees it at once, and set a last will so that a missing device is noticed. Send these messages to a broker you run, or to [siliconwit.io](https://siliconwit.io), which follows the same pattern: telemetry on `d/<id>/t`, commands on `d/<id>/c`. Either one is for records, alerts and comparing sites. Limits that protect a machine stay in the device's own firmware.
+Publish the value that matters (a temperature, a vibration level, an event) and not every raw sample. Put the values of one moment in one JSON reading, so that they stay together in the record. Make sure a missing device is noticed: by the offline mark on the dashboard, or by a retained status and a last will on a broker you run. Records, alerts and comparing sites belong on the platform. Limits that protect a machine stay in the device's own firmware.
 :::
 
 ## Exercises
@@ -1351,11 +1438,11 @@ Publish the value that matters (a temperature, a vibration level, an event) and 
 <InArticleAd />
 
 
-1. **Add multiple sensor zones.** Support two soil moisture sensors on two ADC channels (for example GPIO 36 and GPIO 39). Publish each to its own topic, `home/garden/zone1/moisture` and `home/garden/zone2/moisture`, with zone-specific alert and config topics and separate thresholds and alert states.
+1. **Add multiple sensor zones.** Support two soil moisture sensors on two ADC channels (for example GPIO 36 and GPIO 39). Publish both in the same reading as the fields `zone1_moisture` and `zone2_moisture`, with `zone1_low` and `zone2_low`, and add the commands `zone1_threshold` and `zone2_threshold`, so that each zone has its own threshold and low state. Add the new fields and commands on the dashboard too.
 
-2. **Implement a persistent session with offline message queuing.** Use `clean_session = false` (`.session.disable_clean_session = true`) and a fixed client ID. In the phone app, subscribe to `home/garden/moisture` with QoS 1, disconnect, wait several publish cycles, and reconnect. Check that every message published while it was offline arrives. The broker queues messages only for QoS 1 and QoS 2 subscriptions, not QoS 0.
+2. **Implement a persistent session with offline message queuing.** This one needs your own Mosquitto. Use `clean_session = false` (`.session.disable_clean_session = true`) and a fixed client ID. In MQTT Explorer, subscribe to `d/SWD-XXXXXX/t` with QoS 1, disconnect, wait several publish cycles, and reconnect. Check that every message published while it was offline arrives. The broker queues messages only for QoS 1 and QoS 2 subscriptions, not QoS 0.
 
-3. **Build a moving average filter for ADC readings.** Raw ADC values can be noisy, especially as soil conditions change. Average the last 10 readings, kept in a ring buffer, and publish the result, with a `"raw_mv"` field beside it so you can compare the two in MQTT Explorer.
+3. **Build a moving average filter for ADC readings.** Raw ADC values can be noisy, especially as soil conditions change. Average the last 10 readings, kept in a ring buffer, and publish the result, with a `"raw_mv"` field beside it so you can compare the two on the dashboard chart. Add `raw_mv` as a field first, or the platform does not store it.
 
 4. **Add a local OLED display.** Connect a 128x64 I2C OLED (SSD1306) and show the moisture percentage, the MQTT status ("Online" or "Offline"), the publish interval and the threshold. Update it at each reading and each config change. The device is then useful with no phone nearby.
 
@@ -1366,10 +1453,11 @@ Publish the value that matters (a temperature, a vibration level, an event) and 
 
 - MQTT devices connect outward to a broker. They publish to topics and subscribe to topics, and never talk to each other directly.
 - QoS 0, 1 and 2 give at most once, at least once and exactly once, for one step of the journey. Published does not mean received by a subscriber.
-- A retained message is the last value of a topic. A persistent session stores messages for a client that is away. A last will reports a device that disappeared, after up to 1.5 times the keep-alive.
+- A retained message is the last value of a topic. A persistent session stores messages for a client that is away. A last will reports a device that disappeared, after up to 1.5 times the keep-alive. On siliconwit.io the dashboard marks a silent device as offline instead.
 - TLS encrypts the traffic, and the root CA certificate in the firmware lets the device check that the broker is genuine.
 - The moisture percentage is a position between your measured dry and wet voltages.
-- Commands change settings. Check every value, and keep the decisions in the device.
+- Each device on siliconwit.io has fixed topics: readings on `d/<id>/t`, commands on `d/<id>/c`, replies on `d/<id>/k/<session>`.
+- Commands change settings. Check every value, reply so that the sender knows, and keep the decisions in the device.
 
 <EmbeddedProgrammingEsp32Comments />
 

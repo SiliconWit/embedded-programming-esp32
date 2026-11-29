@@ -220,7 +220,7 @@ CONFIG_ESP_WIFI_SSID="YOUR_SSID"
 CONFIG_ESP_WIFI_PASSWORD="YOUR_PASSWORD"
 
 # MQTT
-CONFIG_BROKER_URL="mqtts://your-broker.hivemq.cloud:8883"
+CONFIG_BROKER_URL="mqtts://192.168.1.10:8883"   # your Mosquitto broker
 CONFIG_MQTT_USERNAME="your-username"
 CONFIG_MQTT_PASSWORD="your-password"
 
@@ -247,9 +247,10 @@ menu "Outdoor Sensor Node Configuration"
 
     config BROKER_URL
         string "MQTT Broker URL"
-        default "mqtts://broker.hivemq.cloud:8883"
+        default "mqtts://192.168.1.10:8883"
         help
-            URL of the MQTT broker (mqtts:// for TLS).
+            URL of the MQTT broker (mqtts:// for TLS), for example
+            your own Mosquitto on a Raspberry Pi or a PC.
 
     config MQTT_USERNAME
         string "MQTT Username"
@@ -1258,7 +1259,7 @@ CONFIG_ESP_WIFI_SSID="YOUR_SSID"
 CONFIG_ESP_WIFI_PASSWORD="YOUR_PASSWORD"
 
 # MQTT
-CONFIG_BROKER_URL="mqtts://your-broker.hivemq.cloud:8883"
+CONFIG_BROKER_URL="mqtts://192.168.1.10:8883"   # your Mosquitto broker
 CONFIG_MQTT_USERNAME="your-username"
 CONFIG_MQTT_PASSWORD="your-password"
 
@@ -1288,7 +1289,7 @@ menu "Indoor Display Node Configuration"
 
     config BROKER_URL
         string "MQTT Broker URL"
-        default "mqtts://broker.hivemq.cloud:8883"
+        default "mqtts://192.168.1.10:8883"
 
     config MQTT_USERNAME
         string "MQTT Username"
@@ -1896,17 +1897,18 @@ The web page reloads itself every 5 seconds with `<meta http-equiv='refresh' con
 
 ### Step 1: Set Up the MQTT Broker
 
-You can use any MQTT broker that supports TLS: your own Mosquitto (the [broker lesson](/education/iot-systems/mqtt-broker-setup-secure-connection/) of the IoT course sets one up), [SiliconWit.io](https://mqtt.siliconwit.io/), our monitoring service, or one of these options:
+The two nodes meet at the broker: the display node subscribes to the topics that the outdoor node publishes. For this you need a broker that lets nodes choose their topics and subscribe to each other's, such as your own Mosquitto on a Raspberry Pi or a PC (the [broker lesson](/education/iot-systems/mqtt-broker-setup-secure-connection/) of the IoT course sets one up in more detail). Any standard MQTT broker with TLS works the same: change the host, port, username and password.
 
-**HiveMQ Cloud (free tier):**
+**On [siliconwit.io](https://siliconwit.io)**, our monitoring service, each device may use only its own topics, so the display node cannot subscribe to the outdoor node there. You can still send the outdoor node to siliconwit.io and let the dashboard take the place of the display node:
 
 <Steps>
-1. Create an account at [hivemq.com/cloud](https://www.hivemq.com/cloud/)
-2. Create a free cluster. Note the hostname (e.g., `abc123.s1.eu.hivemq.cloud`)
-3. Create credentials (username and password) under the "Access Management" tab
-4. Download the broker's CA certificate (or use the ISRG Root X1 certificate that Let's Encrypt provides)
-5. Your broker URL will be `mqtts://abc123.s1.eu.hivemq.cloud:8883`
+1. Click **Add Device** and define the device with the fields `temperature`, `humidity`, `soil` and `battery`. Set its **Data Interval** to 2 minutes: the dashboard then shows the node as offline after 6 minutes with no reading, which a 5 minute sleep does not reach. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token**.
+2. Set the broker URL to `mqtts://mqtt.siliconwit.io:8883`, the username and the client ID to the Device ID, and the password to the token.
+3. Use the ISRG Root X1 certificate as `server_certs/mqtt_server.pem`. Download it from [letsencrypt.org/certificates](https://letsencrypt.org/certificates/) ("ISRG Root X1, self-signed, PEM").
+4. Publish the four values as one JSON reading on `d/SWD-XXXXXX/t`, for example `{"temperature": 23.5, "humidity": 61.2, "soil": 42, "battery": 3.12}`. Leave out the last will and the status topic, which the broker refuses.
 </Steps>
+
+The dashboard then shows the charts, sends alerts to your phone, and marks the node offline when it goes silent.
 
 **Local Mosquitto broker:**
 
@@ -2007,7 +2009,7 @@ You can also verify the MQTT topics using `mosquitto_sub`:
 
 ```bash
 # Subscribe to all outdoor topics (use your broker's hostname and credentials)
-mosquitto_sub -h abc123.s1.eu.hivemq.cloud -p 8883 \
+mosquitto_sub -h 192.168.1.10 -p 8883 \
     --cafile mqtt_server.pem \
     -u myuser -P mypassword \
     -t "home/outdoor/#" -v
@@ -2102,7 +2104,7 @@ Keep the last 24 hours of temperature readings (one per 5-minute cycle: 288 entr
 </Card>
 
 <Card title="Exercise 3: Alert Notifications" icon="puzzle">
-Add a threshold check in the indoor display node: if soil moisture drops below 20% or battery drops below 2.4V, publish an alert to `home/outdoor/alert` with QoS 2. Set up a phone app (such as MQTT Dashboard for Android or MQTTool for iOS) that subscribes to this alert topic and shows a push notification. Flash an indicator on the OLED when an alert is active.
+Add a threshold check in the indoor display node: if soil moisture drops below 20% or battery drops below 2.4V, flash an indicator on the OLED and publish an alert to `home/outdoor/alert` with QoS 2. To have the alert reach your phone when you are away, add the display node as a device on [siliconwit.io](https://siliconwit.io) and give it a second MQTT client to `mqtts://mqtt.siliconwit.io:8883`, with its Device ID, its Access Token and the ISRG Root X1 certificate (your Mosquitto keeps its own certificate). Publish `{"soil": 18, "battery": 3.05, "alert": true}` on its `d/SWD-XXXXXX/t`, and create a rule on the dashboard that sends a push notification, an email or a Telegram message when `alert` is `true`.
 </Card>
 
 <Card title="Exercise 4: Encrypted Configuration" icon="puzzle">
