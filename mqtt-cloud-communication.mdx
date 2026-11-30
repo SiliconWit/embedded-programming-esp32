@@ -1430,7 +1430,7 @@ A message on the broker proves the link, not the measurement. Check both:
 Open siliconwit.io in your phone's browser and install it as an app (the browser offers "Add to Home Screen" or "Install"). The dashboard is then the phone screen of this monitor: it shows the charts, receives the push alerts, and its sliders send the `interval` and `threshold` commands on `d/<id>/c`. You need no separate MQTT app. To let another person see the readings with no account, turn on the public device page.
 
 :::tip[Instrument it]
-Publish the value that matters (a temperature, a vibration level, an event) and not every raw sample. Put the values of one moment in one JSON reading, so that they stay together in the record. Make sure a missing device is noticed: by the offline mark on the dashboard, or by a retained status and a last will on a broker you run. Records, alerts and comparing sites belong on the platform. Limits that protect a machine stay in the device's own firmware.
+Publish the value that matters (a temperature, a vibration level, an event) and not every raw sample, and put the values of one moment in one JSON reading so they stay together in the record. Make sure a missing device is noticed, with a retained status topic and a last will on the broker you run. Limits that protect a machine stay in the device's firmware; records, alerts and comparing sites belong upstream. The [live sensor node](/build/live-sensor-node/) build follows these rules, and [siliconwit.io](https://siliconwit.io), our monitoring service, accepts the same readings from any MQTT client.
 :::
 
 ## Exercises
