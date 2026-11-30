@@ -1271,13 +1271,223 @@ A survey tool is only useful if its numbers agree with another instrument.
 <InArticleAd />
 
 
-1. **Add a JSON API endpoint.** Register a second URI handler at `/api/scan` that returns the results as a JSON array, each element with `ssid`, `bssid`, `rssi`, `channel` and `auth`. Use `httpd_resp_set_type(req, "application/json")`, build the string with `snprintf`, and test with `curl http://192.168.4.1/api/scan`.
+The exercises use decibels for power ratios ($10^{\Delta/10}$), the free-space loss of $20 \log_{10}(d_2/d_1)$ dB, the scan time as channels times dwell time, and the average current of a duty cycle as charge per cycle divided by the cycle time.
 
-2. **Implement scan history tracking.** Keep the last 5 scan results for each BSSID (a ring buffer per AP). Add a `/history` endpoint with a small table per AP of its RSSI over the last 5 scans, so you see whether the signal improves or worsens as you walk around.
+### Exercise 1: Where to put a tank level node
 
-3. **Add WPA2 security to the soft AP.** Use `WIFI_AUTH_WPA2_PSK` with a password from a new Kconfig entry, `CONFIG_AP_PASSWORD`, with a default value. Check that devices without the password cannot connect, and note that the DHCP server behaves as before.
+A technician uses the signal mapper in a water treatment plant. Two access points answer: the office AP at -48 dBm and the pump house AP at -71 dBm. A tank level node 10 m from the pump house AP reads -62 dBm, and the tank is 40 m from that AP across an open yard.
 
-4. **Build a channel utilization chart.** After each scan, count the APs on each channel (1 to 13). Add a `/channels` endpoint that draws a horizontal bar chart in HTML and inline CSS, each bar as wide as its number of APs. It shows the least crowded channel for your own network.
+**Given:**
+- RSSI: office AP -48 dBm; pump house AP -71 dBm
+- 0 dBm = 1 mW
+- Node at 10 m: -62 dBm; free space: the RSSI falls $20 \log_{10}(d_2/d_1)$ dB
+- Reliable link: -80 dBm or better
+
+**Find:** how many times more power arrives from the office AP, the power from the pump house AP in picowatts, the RSSI at the tank, and the margin above -80 dBm.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Ratio.** $-48 - (-71) = 23$ dB, and $10^{23/10} = 199.5$. ✅
+
+2. **Pump house power.** $10^{-71/10}\ \text{mW} = 7.94 \times 10^{-8}$ mW $= 79.4$ pW. ✅
+
+3. **At the tank.** $20 \log_{10}(40/10) = 12.0$ dB, so $-62 - 12.0 = -74.0$ dBm. ✅
+
+4. **Margin.** $-74.0 - (-80) = 6.0$ dB. ✅
+
+5. **Answer and check.** <span data-check="199.5" data-label="Power ratio, office AP to pump house AP" /> <span data-check="79.4" data-unit="pW" data-label="Power from the pump house AP" /> <span data-check="-74.0" data-unit="dBm" data-tol="0.2" data-label="RSSI at the tank" /> <span data-check="6.0" data-unit="dB" data-tol="0.2" data-label="Margin above -80 dBm" /> Free space is the best case. A steel tank, rain or a parked truck can take more than 6 dB, so measure at the real spot with the mapper before you fix the node, and move the AP or add an external antenna if the margin is small. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: What a scan costs
+
+The mapper scans every 10 s with an active scan of up to 150 ms on each of 13 channels. A data logger on the same board must keep sending, and the radio cannot send while it listens on another channel.
+
+```text title="Exercise 2: one scan in a 10 s cycle"
+ ┌─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬──────────────┐
+ │1│2│3│4│5│6│7│8│9│ │ │ │ │ normal work  │
+ └─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴──────────────┘
+```
+
+**Given:**
+- Active scan: 150 ms on each of 13 channels; scan every 10 s
+- Option: scan only channels 1, 6 and 11
+- Passive scan: 360 ms on each channel
+
+**Find:** the time of one full active scan, the share of time the radio is away, the share with only channels 1, 6 and 11, and the time of one full passive scan.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Full active scan.** $13 \times 150 = 1{,}950$ ms $= 1.95$ s. ✅
+
+2. **Share of time.** $1.95 / 10 = 0.195$, which is 19.5 percent. ✅
+
+3. **Three channels.** $3 \times 150 = 450$ ms: 4.5 percent. ✅
+
+4. **Passive scan.** $13 \times 360 = 4{,}680$ ms $= 4.68$ s. ✅
+
+5. **The code.** Scan the three channels one at a time and keep all the results:
+
+   ```c
+   static const uint8_t chans[] = {1, 6, 11};
+   for (int i = 0; i < 3; i++) {
+       wifi_scan_config_t sc = { .channel = chans[i], .show_hidden = true,
+           .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+           .scan_time.active = { .min = 120, .max = 150 } };
+       esp_wifi_scan_start(&sc, true);
+       uint16_t n = MAX_APS - count;
+       esp_wifi_scan_get_ap_records(&n, &records[count]);
+       count += n;
+   }
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="1.95" data-unit="s" data-label="Full active scan" /> <span data-check="19.5" data-unit="%" data-label="Share of time away" /> <span data-check="4.5" data-unit="%" data-label="Share with channels 1, 6 and 11" /> <span data-check="4.68" data-unit="s" data-label="Full passive scan" /> Almost a fifth of the time away is too much for a node that must also report. Most networks sit on 1, 6 or 11, so the short scan finds nearly all of them. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: The size of the JSON scan list
+
+Add `GET /api/scan`, which returns the scan list as a JSON array, so that a site survey script can save it. Each element has `ssid`, `bssid`, `rssi`, `channel` and `auth`.
+
+**Given:**
+- Element format: `{"ssid":"...","bssid":"aa:bb:cc:dd:ee:ff","rssi":-100,"channel":13,"auth":"WPA2/WPA3"}`
+- Longest SSID: 32 characters; longest `auth` text: `WPA2/WPA3` (9 characters); RSSI as low as -100
+- Up to 30 APs; elements separated by commas, inside `[` and `]`
+
+**Find:** the length of the longest element, and the buffer size in bytes for the whole array with its end-of-string byte.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Fixed text of one element.** The names, quotes, colons, commas and braces: `{"ssid":"","bssid":"","rssi":,"channel":,"auth":""}` is 51 characters. ✅
+
+2. **Longest element.** $51 + 32 + 17 + 4 + 2 + 9 = 115$ characters. ✅
+
+3. **Whole array.** $2 + 30 \times 115 + 29 = 3{,}481$ characters, plus 1 for the end of string: 3,482 bytes. ✅
+
+4. **The code.** Send one element at a time, so that a 128-byte buffer is enough:
+
+   ```c
+   static esp_err_t api_scan_handler(httpd_req_t *req)
+   {
+       char item[128];
+       httpd_resp_set_type(req, "application/json");
+       httpd_resp_sendstr_chunk(req, "[");
+       for (int i = 0; i < ap_count; i++) {
+           const wifi_ap_record_t *a = &ap_list[i];
+           snprintf(item, sizeof item,
+               "%s{\"ssid\":\"%s\",\"bssid\":\"%02x:%02x:%02x:%02x:%02x:%02x\","
+               "\"rssi\":%d,\"channel\":%d,\"auth\":\"%s\"}",
+               i ? "," : "", (char *)a->ssid,
+               a->bssid[0], a->bssid[1], a->bssid[2], a->bssid[3], a->bssid[4], a->bssid[5],
+               a->rssi, a->primary, auth_mode_str(a->authmode));
+           httpd_resp_sendstr_chunk(req, item);
+       }
+       httpd_resp_sendstr_chunk(req, "]");
+       return httpd_resp_sendstr_chunk(req, NULL);
+   }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="115" data-unit="characters" data-tol="0" data-label="Longest element" /> <span data-check="3482" data-unit="bytes" data-tol="0" data-label="Buffer for the whole array" /> An SSID may contain a quote or a backslash, which JSON must escape, so a real element can be longer than 115. With one element per chunk, `snprintf` cuts a too-long element at 128 bytes instead of writing past the buffer; escape the SSID before you print it in a product. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: The least crowded channel
+
+A new gateway in a packing hall needs its own channel. The mapper counts the APs on each channel. A 2.4 GHz channel is 20 MHz wide and channels are 5 MHz apart, so channels up to 4 apart overlap.
+
+```text title="Exercise 4: APs found on each channel"
+ ch:   1  2  3  4  5  6  7  8  9 10 11 12 13
+ APs:  4  1  0  1  0  6  1  0  1  0  3  0  0
+```
+
+**Given:**
+- The counts in the sketch
+- Score of channel $c$: the APs on channels $c - 4$ to $c + 4$
+- Candidates: 1, 6 and 11 (channels that do not overlap each other)
+
+**Find:** the score of channels 1, 6 and 11, and the channel to choose.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Channel 1.** Channels 1 to 5: $4 + 1 + 0 + 1 + 0 = 6$. ✅
+
+2. **Channel 6.** Channels 2 to 10: $1 + 0 + 1 + 0 + 6 + 1 + 0 + 1 + 0 = 10$. ✅
+
+3. **Channel 11.** Channels 7 to 13: $1 + 0 + 1 + 0 + 3 + 0 + 0 = 5$. ✅
+
+4. **The code.** Fill `count[14]` after each scan, then:
+
+   ```c
+   int best = 1, best_score = 1000;
+   const int cand[] = {1, 6, 11};
+   for (int k = 0; k < 3; k++) {
+       int c = cand[k], s = 0;
+       for (int j = c - 4; j <= c + 4; j++)
+           if (j >= 1 && j <= 13) s += count[j];
+       if (s < best_score) { best_score = s; best = c; }
+   }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="6" data-tol="0" data-label="Score of channel 1" /> <span data-check="10" data-tol="0" data-label="Score of channel 6" /> <span data-check="5" data-tol="0" data-label="Score of channel 11" /> Choose channel 11. The count is only a first guess: one busy AP disturbs more than three quiet ones, so scan at the busiest hour of the shift and look at the RSSI too. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: Stay connected or wake and connect
+
+A cold chain monitor in a delivery van sends one temperature reading a minute and runs from an 18650 cell of 3,000 mAh. Design A stays connected in modem sleep. Design B sleeps deeply and connects for each reading. Design C does the same every 5 minutes.
+
+**Given:**
+- Design A: average 22 mA, always connected
+- Designs B and C: 3.5 s awake at 120 mA, then deep sleep at 10 µA; B every 60 s, C every 300 s
+- Cell: 3,000 mAh
+
+**Find:** the life of design A in days, the average current and life of design B, and the life of design C.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Design A.** $3{,}000 / 22 = 136$ h $= 5.7$ days. ✅
+
+2. **Design B, average.**
+
+   $$\frac{3.5 \times 120 + 56.5 \times 0.01}{60} = 7.01\ \text{mA}$$ ✅
+
+3. **Design B, life.** $3{,}000 / 7.01 = 428$ h $= 17.8$ days. ✅
+
+4. **Design C.** $(3.5 \times 120 + 296.5 \times 0.01)/300 = 1.41$ mA, so $3{,}000 / 1.41 = 2{,}128$ h $= 88.7$ days. ✅
+
+5. **The three lives side by side.** $88.7 / 5.7 = 15.6$: design C lasts about 15 times as long as design A on the same cell. ✅
+
+6. **Answer and check.** <span data-check="5.7" data-unit="days" data-label="Life of design A" /> <span data-check="7.01" data-unit="mA" data-label="Average current of design B" /> <span data-check="17.8" data-unit="days" data-label="Life of design B" /> <span data-check="88.7" data-unit="days" data-label="Life of design C" /> Staying connected costs most, because modem sleep still wakes the radio for every beacon. Design C wins on the battery, but a reading every 5 minutes may miss a door left open: keep the one-minute readings in RTC memory and send five of them at each wake. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
