@@ -848,13 +848,289 @@ Before you trust the lamp, check three things:
 <InArticleAd />
 
 
-1. **Add a "breathe" mode.** Add `MODE_BREATHE`: hold one color (for example warm white, hue 30) and ramp the HSV value from 0 to 255 and back. A step delay of about 15 ms gives a smooth breath of about 8 seconds.
+The exercises use the 80 MHz clock behind LEDC and the timers, $f_{max} = 80\ \text{MHz} / 2^{bits}$, delays in whole FreeRTOS ticks, and the load of a task as its run time divided by its period.
 
-2. **Add speed control commands.** "fast" halves the animation delay and "slow" doubles it, limited to 5 ms to 100 ms. Keep the delay in a shared variable protected by a mutex, or send it through a second queue.
+### Exercise 1: PWM above hearing for a pump motor
 
-3. **Print mode and core info on each change.** When the animation task receives a new mode, print the mode name, the core ID (`xPortGetCoreID()`) and the tick count (`xTaskGetTickCount()`). This shows that each task really runs on its pinned core.
+The mood lamp runs its LEDC timer at 5 kHz with 8 bits. A small 12 V dosing pump on a MOSFET whines at 5 kHz, so the engineer moves its PWM to 20 kHz, above human hearing. The pump must run at 35 percent duty.
 
-4. **Add a "status" command.** On "status", print the free heap (`esp_get_free_heap_size()`), the number of tasks (`uxTaskGetNumberOfTasks()`) and the uptime in seconds (`esp_timer_get_time() / 1000000`). It uses the ESP-IDF system functions and does not touch the animation loop.
+```text title="Exercise 1: one PWM period at 20 kHz"
+ ┌──────┐            ┌──────┐
+ │ on   │    off     │ on   │
+─┘      └────────────┘      └───
+ │◄────── 50 us ────►│
+```
+
+**Given:**
+- LEDC timer clock: 80 MHz
+- PWM frequency: 20 kHz; duty: 35 percent
+- A period must hold at least $2^{bits}$ clock pulses
+
+**Find:** the highest resolution in bits at 20 kHz, the duty value for 35 percent at that resolution, and the highest frequency at which the dimmer's 13 bits still fit.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Clock pulses in one period.** $80{,}000{,}000 / 20{,}000 = 4{,}000$ pulses. ✅
+
+2. **Highest resolution.** $2^{11} = 2{,}048 \le 4{,}000$ but $2^{12} = 4{,}096 > 4{,}000$, so 11 bits. ✅
+
+3. **Duty value.** $0.35 \times 2{,}048 = 716.8$, so write 717. The pin is high for $717/2{,}048 \times 50 = 17.5\ \mu\text{s}$ of each 50 µs period. ✅
+
+4. **Limit for 13 bits.** $80{,}000{,}000 / 8{,}192 = 9{,}766$ Hz. ✅
+
+5. **The setup.**
+
+   ```c
+   ledc_timer_config_t t = {
+       .speed_mode      = LEDC_LOW_SPEED_MODE,
+       .duty_resolution = LEDC_TIMER_11_BIT,
+       .timer_num       = LEDC_TIMER_1,
+       .freq_hz         = 20000,
+       .clk_cfg         = LEDC_AUTO_CLK,
+   };
+   ledc_timer_config(&t);
+   ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3, 717);
+   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="11" data-unit="bits" data-tol="0" data-label="Highest resolution at 20 kHz" /> <span data-check="717" data-tol="1" data-label="Duty value for 35 percent" /> <span data-check="9766" data-unit="Hz" data-label="Highest frequency for 13 bits" /> Ask `ledc_timer_config()` for 12 bits at 20 kHz and it returns an error. 2,048 steps are still far finer than a pump needs. Use a second timer for the pump, because the lamp timer must stay at its own frequency. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A breathe mode
+
+Add `MODE_BREATHE`: hold one color (warm white, hue 30) and ramp the HSV value from 0 to 255 and back, one step per frame. The panel lamp of a control cabinet uses it as a calm "standby" sign.
+
+**Given:**
+- One breath: 255 steps up and 255 steps down, 510 frames
+- Frame delay: `vTaskDelay(pdMS_TO_TICKS(15))`
+- Tick rate: 1000 Hz in `sdkconfig.defaults`; the ESP-IDF default is 100 Hz
+
+**Find:** the time of one breath at 1000 Hz, the time at the default 100 Hz, and the whole-millisecond frame delay that gives a breath closest to 6 s at 1000 Hz.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **At 1000 Hz.** One tick is 1 ms, so 15 ms stays 15 ms: $510 \times 15 = 7{,}650$ ms $= 7.65$ s. ✅
+
+2. **At 100 Hz.** One tick is 10 ms and `pdMS_TO_TICKS(15)` rounds down to 1 tick: $510 \times 10 = 5{,}100$ ms $= 5.1$ s. ✅
+
+3. **Delay for 6 s.** $6{,}000 / 510 = 11.8$ ms, so 12 ms gives $510 \times 12 = 6.12$ s. ✅
+
+4. **The code.** A new case in `animation_task`, with two variables beside the others:
+
+   ```c
+   static int breathe_v = 0, breathe_dir = 1;
+
+   case MODE_BREATHE:
+       hsv_to_rgb(30, 200, (uint8_t)breathe_v, &r, &g, &b);
+       set_rgb(r, g, b);
+       breathe_v += breathe_dir;
+       if (breathe_v >= 255) { breathe_v = 255; breathe_dir = -1; }
+       if (breathe_v <= 0)   { breathe_v = 0;   breathe_dir = 1; }
+       vTaskDelay(pdMS_TO_TICKS(12));
+       continue;
+   ```
+   Add `MODE_BREATHE` to the enum and `"breathe"` to the parser. ✅
+
+5. **Answer and check.** <span data-check="7.65" data-unit="s" data-label="Breath at 1000 Hz" /> <span data-check="5.1" data-unit="s" data-label="Breath at 100 Hz" /> <span data-check="12" data-unit="ms" data-tol="0" data-label="Frame delay for about 6 s" /> A build that forgets `CONFIG_FREERTOS_HZ=1000` breathes a third faster with no error. Time ten breaths with a stopwatch to see which rate you have. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Speed commands with limits
+
+The commands "fast" and "slow" halve and double the rainbow frame delay, limited to 5 ms and 100 ms. The parser on core 0 sends the new delay to the animation task on core 1.
+
+**Given:**
+- Rainbow: 360 frames per color cycle, starting delay 20 ms
+- "fast": delay / 2, never under 5 ms; "slow": delay × 2, never over 100 ms
+
+**Find:** the number of "fast" commands from 20 ms to the lower limit, the number of "slow" commands from 20 ms to the upper limit, and the rainbow cycle time at each limit.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Down.** 20, 10, 5 ms: 2 commands. ✅
+
+2. **Up.** 20, 40, 80, then 160 is held at 100 ms: 3 commands. ✅
+
+3. **Cycle times.** $360 \times 5 = 1{,}800$ ms $= 1.8$ s and $360 \times 100 = 36{,}000$ ms $= 36$ s. ✅
+
+4. **The code.** A second queue keeps the two cores apart without a mutex:
+
+   ```c
+   static QueueHandle_t delay_queue;          /* xQueueCreate(2, sizeof(int)) */
+   static int frame_ms = 20;                  /* parser's copy */
+
+   /* parser_task, core 0 */
+   if (strcmp(line, "fast") == 0) frame_ms = frame_ms / 2 < 5 ? 5 : frame_ms / 2;
+   if (strcmp(line, "slow") == 0) frame_ms = frame_ms * 2 > 100 ? 100 : frame_ms * 2;
+   xQueueOverwrite(delay_queue, &frame_ms);   /* queue of length 1 */
+
+   /* animation_task, core 1, once per frame */
+   int d;
+   if (xQueueReceive(delay_queue, &d, 0) == pdTRUE) anim_ms = d;
+   vTaskDelay(pdMS_TO_TICKS(anim_ms));
+   ```
+   `xQueueOverwrite()` needs a queue of length 1, so create it with `xQueueCreate(1, sizeof(int))`. ✅
+
+5. **Answer and check.** <span data-check="2" data-tol="0" data-label="Fast commands to 5 ms" /> <span data-check="3" data-tol="0" data-label="Slow commands to 100 ms" /> <span data-check="1.8" data-unit="s" data-label="Cycle at 5 ms" /> <span data-check="36" data-unit="s" data-label="Cycle at 100 ms" /> The 5 ms limit needs the 1000 Hz tick: at 100 Hz both 5 ms and 10 ms become one tick or less, and "fast" would seem to do nothing. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: The right stack size
+
+A "status" command prints the free heap, the number of tasks, the uptime and the unused stack of each task. After an hour of rainbow and pulse modes, `uxTaskGetStackHighWaterMark()` (which reports bytes on ESP-IDF) gives 2,780 for the animation task, which was created with 4,096 bytes.
+
+**Given:**
+- Stack given: 4,096 bytes; least unused: 2,780 bytes
+- Keep 50 percent above the largest use, then round up to a multiple of 512 bytes
+- Uptime: `esp_timer_get_time()` returns microseconds as `int64_t`
+
+**Find:** the largest stack use, the new stack size, and the minutes after which the uptime would wrap if it were kept in a 32-bit unsigned variable.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Largest use.** $4{,}096 - 2{,}780 = 1{,}316$ bytes. ✅
+
+2. **New size.** $1.5 \times 1{,}316 = 1{,}974$ bytes, rounded up to 2,048 bytes. Each such task gives back 2,048 bytes of RAM. ✅
+
+3. **32-bit wrap.** $2^{32}\ \mu\text{s} = 4{,}295$ s $= 71.6$ minutes. ✅
+
+4. **The code.**
+
+   ```c
+   if (strcmp(line, "status") == 0) {
+       printf("heap %lu B, tasks %u, up %lld s, anim stack free %u B\n",
+              (unsigned long)esp_get_free_heap_size(),
+              (unsigned)uxTaskGetNumberOfTasks(),
+              esp_timer_get_time() / 1000000,
+              (unsigned)uxTaskGetStackHighWaterMark(anim_handle));
+   }
+   ```
+   Keep the handle of the animation task (the sixth argument of `xTaskCreatePinnedToCore()`) in `anim_handle`. ✅
+
+5. **Answer and check.** <span data-check="1316" data-unit="bytes" data-tol="0" data-label="Largest stack use" /> <span data-check="2048" data-unit="bytes" data-tol="0" data-label="New stack size" /> <span data-check="71.6" data-unit="min" data-label="Wrap of a 32-bit microsecond count" /> The high water mark shows only what this hour used: a `printf()` with a float, or a mode not yet run, can need more, so measure after every mode has run. A monitor that runs for months must keep time in 64 bits. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A control loop on a timer and a core
+
+A conveyor drive controller adds a speed loop to the lamp board: a hardware timer fires every 1 ms, its interrupt wakes a control task pinned to core 1, and that task runs for 180 µs. A logging task on core 1 formats a 2 ms report every 50 ms.
+
+```text title="Exercise 5: core 1 over 6 ms"
+ timer   ▲     ▲     ▲     ▲     ▲     ▲
+ control █     █     █     █     █     █
+ log      ████  ████  ██
+```
+
+**Given:**
+- Timer clock: 80 MHz; wanted timer resolution: 1 MHz
+- Control period 1 ms, run time 180 µs
+- Log task: 2 ms of work every 50 ms
+
+**Find:** the clock divider for a 1 MHz count, the alarm count for 1 ms, the load on core 1, and the longest delay of the control task if the log task is given the higher priority.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider.** $80\ \text{MHz} / 1\ \text{MHz} = 80$. With the `gptimer` driver you set `.resolution_hz = 1000000` and it picks this divider. ✅
+
+2. **Alarm count.** $1\ \text{ms} \times 1{,}000{,}000\ \text{counts/s} = 1{,}000$ counts, with auto-reload. ✅
+
+3. **Load on core 1.** $0.18/1 + 2/50 = 0.18 + 0.04 = 0.22$, which is 22 percent. ✅
+
+4. **Wrong priority.** A log task of higher priority keeps core 1 for its whole 2 ms. The interrupt still fires, but the control task waits: up to 2 ms, two whole control periods. ✅
+
+5. **The code.**
+
+   ```c
+   static TaskHandle_t ctrl_task;
+
+   static bool IRAM_ATTR on_alarm(gptimer_handle_t t,
+           const gptimer_alarm_event_data_t *e, void *arg)
+   {
+       BaseType_t woke = pdFALSE;
+       vTaskNotifyGiveFromISR(ctrl_task, &woke);
+       return woke == pdTRUE;
+   }
+
+   gptimer_config_t tc = { .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+       .direction = GPTIMER_COUNT_UP, .resolution_hz = 1000000 };
+   gptimer_alarm_config_t ac = { .alarm_count = 1000,
+       .reload_count = 0, .flags.auto_reload_on_alarm = true };
+   /* control task: priority 10, core 1; log task: priority 3, core 1 */
+   ```
+   The control task waits in `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)`. ✅
+
+6. **Answer and check.** <span data-check="80" data-tol="0" data-label="Clock divider" /> <span data-check="1000" data-tol="0" data-label="Alarm count" /> <span data-check="22" data-unit="%" data-label="Load on core 1" /> <span data-check="2" data-unit="ms" data-label="Longest delay with the wrong priority" /> Give the control task the higher priority: it then cuts into the log work, as in the sketch, and the log only finishes a little later. A low load is not enough; the priority decides who waits. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 6: The baud rate of the serial link
+
+The lamp's console runs at 115200 baud. The same board will also talk to an older sensor board with an ATmega328P at 16 MHz. The ESP32 UART divides its 80 MHz clock by a number with a 4-bit fraction (steps of 1/16). The ATmega divides 16 MHz by $16\,(UBRR + 1)$, with a whole-number UBRR.
+
+**Given:**
+- ESP32: baud $= 80\ \text{MHz} / D$, where $D$ has a 1/16 fraction
+- ATmega328P: baud $= 16\ \text{MHz} / (16\,(UBRR + 1))$
+- A link with 8N1 frames works reliably when the two ends differ by less than about 2 percent
+
+**Find:** the ESP32 divider for 115200 baud and its error, the ATmega error at 115200 baud, and the ATmega error at 38400 baud.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ESP32 divider.** $80{,}000{,}000 / 115{,}200 = 694.44$, which is $694 + 7/16 = 694.4375$. ✅
+
+2. **ESP32 error.** $80{,}000{,}000 / 694.4375 = 115{,}201$ baud: $+0.001$ percent. ✅
+
+3. **ATmega at 115200.** $16{,}000{,}000 / (16 \times 115{,}200) - 1 = 7.68$, so UBRR = 8: $16{,}000{,}000 / 144 = 111{,}111$ baud, an error of $-3.5$ percent. ✅
+
+4. **ATmega at 38400.** $16{,}000{,}000 / (16 \times 38{,}400) - 1 = 25.04$, so UBRR = 25: $38{,}462$ baud, $+0.16$ percent. ✅
+
+5. **The ESP32 side.**
+
+   ```c
+   uart_config_t cfg = { .baud_rate = 38400, .data_bits = UART_DATA_8_BITS,
+       .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
+       .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT };
+   uart_param_config(UART_NUM_2, &cfg);
+   uart_set_pin(UART_NUM_2, 17, 16, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+   uart_driver_install(UART_NUM_2, 512, 0, 0, NULL, 0);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="694.4375" data-label="ESP32 divider" /> <span data-check="0.001" data-unit="%" data-tol="0.01" data-label="ESP32 error at 115200" /> <span data-check="-3.5" data-unit="%" data-tol="0.1" data-label="ATmega error at 115200" /> <span data-check="0.16" data-unit="%" data-tol="0.02" data-label="ATmega error at 38400" /> The fault at 115200 is on the ATmega side: its 3.5 percent error is too large, and bytes arrive with wrong bits. Run the link at 38400, where both ends agree within 0.2 percent. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
