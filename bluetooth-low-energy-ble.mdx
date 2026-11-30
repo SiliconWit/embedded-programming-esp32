@@ -45,7 +45,7 @@ A wireless sensor that a phone can find and read over Bluetooth Low Energy. The 
 | Advertising Interval | 100 ms to 150 ms |
 | Notification Interval | Every 5 seconds (each new sensor reading) |
 | Connection Parameters | Min 7.5 ms, Max 30 ms, Latency 0 |
-| Coexistence | Explained and enabled; BLE + Wi-Fi together in Exercise 4 |
+| Coexistence | Explained and enabled; BLE + Wi-Fi together in Exercise 6 |
 | Phone App | nRF Connect, LightBlue, or any GATT browser |
 
 ### Bill of Materials
@@ -1206,21 +1206,286 @@ BLE suits a sensor that must run for months on a coin cell and only needs to rea
 <InArticleAd />
 
 
-<Card title="Exercise 1: Battery Level Service" icon="pencil">
-Add a second GATT service: the Battery Service (UUID `0x180F`) with the Battery Level characteristic (UUID `0x2A19`). The battery level is a single `uint8_t` representing percentage (0 to 100). Since the ESP32 DevKitC is USB-powered, simulate the battery level by decrementing a counter every 60 seconds.
-</Card>
+The exercises use the advertising packet of 31 bytes (each field costs 2 bytes before its data), little-endian values in steps of 0.01, the connection units of 1.25 ms for the interval and 10 ms for the timeout, and the average current of a duty cycle. The last exercise runs BLE and Wi-Fi together.
 
-<Card title="Exercise 2: Advertising with Sensor Data" icon="pencil">
-Modify the advertising data to include the latest temperature reading as manufacturer-specific data. Use company ID `0xFFFF` (reserved for testing). A scanner can then read the temperature without connecting. Keep the packet within 31 bytes.
-</Card>
+### Exercise 1: Temperature in the advertising packet
 
-<Card title="Exercise 3: Multi-Client Support" icon="pencil">
-Support up to 3 connections at once: replace `conn_handle_active` with an array of connection handles, track the subscriptions of each connection, and make `send_notification` loop over all active connections.
-</Card>
+A cold room sensor should be readable by a scanner without a connection. Add the temperature and humidity to the advertising packet as manufacturer data, with company ID 0xFFFF (kept for tests), next to the three fields of the lesson.
 
-<Card title="Exercise 4: BLE + Wi-Fi Dual Mode" icon="pencil">
-Combine this lesson with the [HTTP server lesson](/education/embedded-programming-esp32/http-server-rest-api/): run the BLE GATT server and an HTTP server together, with `/api/sensor` returning the temperature and humidity as JSON and the BLE characteristics serving the same data. Check that both work at once, and measure how much later BLE notifications arrive while the HTTP server handles requests.
-</Card>
+```text title="Exercise 1: the advertising packet"
+ ┌─────┬───────────┬──────┬─────────────────┐
+ │flags│name       │UUID  │manufacturer data│
+ │  3  │ 2 + 9     │ 2+2  │ 2 + 2 + 2 + 2   │
+ └─────┴───────────┴──────┴─────────────────┘
+```
+
+**Given:**
+- Packet limit: 31 bytes; flags 3 bytes; name `ESP32-ENV` (9 characters); one 16-bit UUID
+- Manufacturer data: 2 bytes length and type, 2 bytes company ID, 2 bytes temperature, 2 bytes humidity
+- Reading: -5.30 °C and 61.80 percent, in steps of 0.01, little-endian (low byte first)
+
+**Find:** the length of the packet, the bytes left, the longest name that still fits, and the two temperature bytes in the order they are sent (hex is fine).
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Length.** $3 + 11 + 4 + 8 = 26$ bytes. ✅
+
+2. **Left.** $31 - 26 = 5$ bytes. ✅
+
+3. **Longest name.** $31 - 3 - 4 - 8 - 2 = 14$ characters. ✅
+
+4. **Temperature bytes.** $-5.30\ °\text{C} \to -530$. As a 16-bit two's complement number this is 0xFDEE, so the bytes go 0xEE (238), then 0xFD (253). The humidity 6180 = 0x1824 goes as 0x24, 0x18. ✅
+
+5. **The code.**
+
+   ```c
+   uint8_t mfg[6];
+   mfg[0] = 0xFF; mfg[1] = 0xFF;                       /* company ID, low byte first */
+   mfg[2] = current_temp_ble & 0xFF;  mfg[3] = (uint16_t)current_temp_ble >> 8;
+   mfg[4] = current_humi_ble & 0xFF;  mfg[5] = current_humi_ble >> 8;
+   fields.mfg_data = mfg;
+   fields.mfg_data_len = sizeof mfg;
+   ble_gap_adv_set_fields(&fields);   /* after each new reading; advertising keeps running */
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="26" data-unit="bytes" data-tol="0" data-label="Packet length" /> <span data-check="5" data-unit="bytes" data-tol="0" data-label="Bytes left" /> <span data-check="14" data-unit="characters" data-tol="0" data-label="Longest name" /> <span data-check="238" data-tol="0" data-label="First temperature byte (hex fine: 0xEE)" /> <span data-check="253" data-tol="0" data-label="Second temperature byte (hex fine: 0xFD)" /> A scanner that reads 0xEE, 0xFD as unsigned gets 65,006, which is 650.06 °C: the receiver must read the value as signed. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A battery level service
+
+A portable sensor on two AA cells adds the standard Battery Service (UUID 0x180F) with the Battery Level characteristic (UUID 0x2A19), one `uint8_t` from 0 to 100 percent. On a bench without a battery, a counter that falls by 1 every 60 s stands in for it.
+
+**Given:**
+- Two AA cells: 2.4 V counts as 0 percent, 3.0 V as 100 percent, linear between
+- Readings: 2.82 V and, with fresh cells, 3.2 V
+- Bench counter: starts at 100, falls by 1 every 60 s
+
+**Find:** the level at 2.82 V, the level at 3.2 V after limiting, and the minutes for the bench counter to reach 0.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **At 2.82 V.** $(2{,}820 - 2{,}400) \times 100 / 600 = 70$ percent. ✅
+
+2. **At 3.2 V.** $(3{,}200 - 2{,}400) \times 100 / 600 = 133$, limited to 100 percent. ✅
+
+3. **Bench counter.** 100 steps of 60 s: 100 minutes. ✅
+
+4. **The code.** Work in whole millivolts: in `float`, $(2.82 - 2.4)/0.6 \times 100$ comes out as 69.99997, and a cast to an integer gives 69.
+
+   ```c
+   static uint8_t battery_level(int mv) {
+       int p = (mv - 2400) * 100 / 600;
+       if (p < 0) p = 0;
+       if (p > 100) p = 100;
+       return (uint8_t)p;
+   }
+   /* a second service in gatt_svr_svcs[] */
+   {
+       .type = BLE_GATT_SVC_TYPE_PRIMARY,
+       .uuid = BLE_UUID16_DECLARE(0x180F),
+       .characteristics = (struct ble_gatt_chr_def[]) {
+           { .uuid = BLE_UUID16_DECLARE(0x2A19), .access_cb = gatt_access_cb,
+             .val_handle = &batt_chr_val_handle,
+             .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY },
+           { 0 },
+       },
+   },
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="70" data-unit="%" data-tol="0" data-label="Level at 2.82 V" /> <span data-check="100" data-unit="%" data-tol="0" data-label="Level at 3.2 V" /> <span data-check="100" data-unit="min" data-tol="0" data-label="Bench counter to 0" /> The voltage of an alkaline cell is not linear in its charge, so "70 percent" is a guide, not a fuel gauge. Read the voltage just after a radio burst, not at rest, because the burst shows how close the cells are to the brownout. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Connection parameters for a battery sensor
+
+The lesson asks for a 7.5 to 30 ms interval, which suits a phone that wants fast updates on USB power. A battery sensor that sends one reading a minute should ask for a 100 ms interval with a peripheral latency of 4, so that it may skip meetings when it has nothing to send.
+
+```text title="Exercise 3: meetings with latency 4"
+ meeting: │ │ │ │ │ │ │ │ │ │ │
+ sensor:  ■ . . . . ■ . . . . ■
+          every 100 ms, attends 1 in 5
+```
+
+**Given:**
+- Units: interval in 1.25 ms, timeout in 10 ms
+- Interval 100 ms, latency 4
+- Rule: timeout $> (1 + \text{latency}) \times \text{interval} \times 2$
+- Chosen timeout: 2 s
+
+**Find:** the interval value in units, the smallest allowed timeout, the timeout value in units, the meetings a minute at 7.5 ms, and the meetings the sensor attends a minute with the new values when it has nothing to send.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Interval units.** $100 / 1.25 = 80$. ✅
+
+2. **Smallest timeout.** $(1 + 4) \times 100 \times 2 = 1{,}000$ ms; the timeout must be longer than this. ✅
+
+3. **Timeout units.** $2{,}000 / 10 = 200$. ✅
+
+4. **Meetings at 7.5 ms.** $60{,}000 / 7.5 = 8{,}000$ a minute. ✅
+
+5. **Meetings attended with latency 4.** It must attend one in 5, every 500 ms: $60{,}000 / 500 = 120$ a minute. ✅
+
+6. **The code.**
+
+   ```c
+   struct ble_gap_upd_params params = {
+       .itvl_min = 80, .itvl_max = 80,          /* 100 ms */
+       .latency  = 4,
+       .supervision_timeout = 200,              /* 2 s */
+   };
+   ble_gap_update_params(conn_handle_active, &params);
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="80" data-tol="0" data-label="Interval value" /> <span data-check="1000" data-unit="ms" data-tol="0" data-label="Smallest timeout" /> <span data-check="200" data-tol="0" data-label="Timeout value" /> <span data-check="8000" data-tol="0" data-label="Meetings a minute at 7.5 ms" /> <span data-check="120" data-tol="0" data-label="Meetings attended a minute" /> The radio wakes 67 times less often. A reading still goes out at the next meeting, within 100 ms, because latency only lets the sensor skip meetings when it has nothing to say. The phone may refuse the request; read the values it chose in `BLE_GAP_EVENT_CONN_UPDATE`. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Advertising on two AA cells
+
+A door sensor in a warehouse only advertises; a gateway reads it without connecting. Each advertising event sends the packet on the three channels. Between events the chip stays in light sleep.
+
+**Given:**
+- One advertising event: 2.5 ms at 110 mA
+- Between events: 1.2 mA (light sleep with the BLE controller on)
+- Intervals: 100 ms and 1,000 ms
+- Two AA cells: 2,500 mAh
+
+**Find:** the average current and the battery life in days at 100 ms and at 1,000 ms.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **At 100 ms.**
+
+   $$\frac{2.5 \times 110 + 97.5 \times 1.2}{100} = 3.92\ \text{mA}$$ ✅
+
+2. **Life at 100 ms.** $2{,}500 / 3.92 = 638$ h $= 26.6$ days. ✅
+
+3. **At 1,000 ms.**
+
+   $$\frac{2.5 \times 110 + 997.5 \times 1.2}{1{,}000} = 1.47\ \text{mA}$$ ✅
+
+4. **Life at 1,000 ms.** $2{,}500 / 1.472 = 1{,}698$ h $= 70.8$ days. ✅
+
+5. **Where the charge goes.** At 1,000 ms the events use only 275 of the 1,472 mA ms of each second; the light sleep uses the rest. A tenth of the advertising gives only 2.7 times the life. ✅
+
+6. **Answer and check.** <span data-check="3.92" data-unit="mA" data-label="Average at 100 ms" /> <span data-check="26.6" data-unit="days" data-label="Life at 100 ms" /> <span data-check="1.47" data-unit="mA" data-label="Average at 1,000 ms" /> <span data-check="70.8" data-unit="days" data-label="Life at 1,000 ms" /> To go further, lower the floor, not the events: a chip made for BLE beacons sleeps at a few microamps between events and lasts years on the same cells. The ESP32 is the right part when the node also needs Wi-Fi. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: Three phones at once
+
+A machine room sensor must serve up to three phones at the same time. Replace `conn_handle_active` with an array, track the subscriptions of each connection, and send each notification to every subscribed phone.
+
+**Given:**
+- Up to 3 connections; each subscribes to temperature and humidity; one reading every 2 s
+- One notification of a 2-byte value on the air: 1 byte preamble, 4 bytes access address, 2 bytes header, 4 bytes L2CAP, 3 bytes ATT, 2 bytes value, 3 bytes CRC, at 1 Mbit/s
+
+**Find:** the notifications per reading, the air time of one notification, and the share of time the radio sends notifications.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Notifications per reading.** $3 \times 2 = 6$. ✅
+
+2. **Air time.** $1 + 4 + 2 + 4 + 3 + 2 + 3 = 19$ bytes $= 152$ bits: 152 µs at 1 Mbit/s. ✅
+
+3. **Share of time.** $6 \times 152 = 912\ \mu\text{s}$ every 2 s: $0.000912 / 2 = 0.046$ percent. ✅
+
+4. **The code.** Set `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3` in `sdkconfig.defaults`, and keep restarting advertising after each connection until all three places are taken.
+
+   ```c
+   #define MAX_CONN 3
+   typedef struct { uint16_t h; bool temp_sub, humi_sub; } peer_t;
+   static peer_t peers[MAX_CONN] = {
+       { BLE_HS_CONN_HANDLE_NONE }, { BLE_HS_CONN_HANDLE_NONE }, { BLE_HS_CONN_HANDLE_NONE } };
+
+   static void notify_all(uint16_t attr, bool temp, void *data, uint16_t len) {
+       for (int i = 0; i < MAX_CONN; i++) {
+           if (peers[i].h == BLE_HS_CONN_HANDLE_NONE) continue;
+           if (temp ? !peers[i].temp_sub : !peers[i].humi_sub) continue;
+           ble_gatts_notify_custom(peers[i].h, attr, ble_hs_mbuf_from_flat(data, len));
+       }
+   }
+   /* CONNECT: store the handle in a free slot; DISCONNECT: free that slot;
+      SUBSCRIBE: set the flags of the slot with event->subscribe.conn_handle */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="6" data-tol="0" data-label="Notifications per reading" /> <span data-check="152" data-unit="µs" data-tol="0" data-label="Air time of one notification" /> <span data-check="0.046" data-unit="%" data-label="Share of time sending" /> The radio time is tiny; the limits are the memory of each connection and the meetings, which now come from three phones with their own intervals. A fourth phone cannot connect until one leaves, so log the refused attempts. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 6: BLE and Wi-Fi together
+
+Run the GATT server and the HTTP server of the thermostat at the same time: `/api/sensor` returns the readings as JSON, and the BLE characteristics serve the same values. Both share one radio.
+
+**Given:**
+- Each BLE meeting keeps the radio for about 1 ms
+- Connection interval: 7.5 ms or 30 ms
+- A 20 KB web page takes 160 ms of radio time when Wi-Fi has the radio alone
+
+**Find:** the share of radio time the BLE meetings take at 7.5 ms and at 30 ms, and the time to send the page in each case.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Share at 7.5 ms.** $1 / 7.5 = 13.3$ percent. ✅
+
+2. **Share at 30 ms.** $1 / 30 = 3.3$ percent. ✅
+
+3. **Page at 7.5 ms.** $160 / (1 - 0.133) = 184.6$ ms. ✅
+
+4. **Page at 30 ms.** $160 / (1 - 0.033) = 165.5$ ms. ✅
+
+5. **The code.** Put `CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y` in `sdkconfig.defaults` (the menuconfig entry of the coexistence section), start Wi-Fi first, then NimBLE, and ask for the longer interval:
+
+   ```c
+   wifi_init_sta();             /* from the Wi-Fi lesson */
+   start_webserver();           /* registers GET /api/sensor */
+   nimble_port_init();
+   ble_svc_gap_init(); ble_svc_gatt_init();
+   ble_gatts_count_cfg(gatt_svr_svcs); ble_gatts_add_svcs(gatt_svr_svcs);
+   nimble_port_freertos_init(ble_host_task);
+   /* in BLE_GAP_EVENT_CONNECT: itvl_min = itvl_max = 24 (30 ms) */
+   ```
+   Measure: log `esp_timer_get_time()` before each notification and compare the gaps with and without a page loading in a browser. ✅
+
+6. **Answer and check.** <span data-check="13.3" data-unit="%" data-label="BLE share at 7.5 ms" /> <span data-check="3.3" data-unit="%" data-label="BLE share at 30 ms" /> <span data-check="184.6" data-unit="ms" data-label="Page at 7.5 ms" /> <span data-check="165.5" data-unit="ms" data-label="Page at 30 ms" /> The longer interval costs a reading at most 30 ms of extra delay, nothing for a room sensor, and gives Wi-Fi back most of its time. The arbiter can still delay a meeting during a busy transfer, so expect a few late notifications while a page loads. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
