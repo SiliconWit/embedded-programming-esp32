@@ -1473,13 +1473,228 @@ Turn the budget into a prediction you can check, then check it:
 <InArticleAd />
 
 
-1. **Adaptive sleep interval.** If the temperature changed by more than 2 degrees since the last reading (kept in RTC memory), sleep for 1 minute. If it has been steady for 10 readings, sleep for 15 minutes. Keep the counter in RTC memory and add the present interval to the MQTT payload, so that you can watch the change in MQTT Explorer.
+The exercises use the lesson's power budget: the charge of each phase is current times time (mA s), the average current is the charge of one cycle divided by its length, and the life is the usable capacity divided by the average. The lesson's cold wake is 645 mA s in 5.5 s, the sleep is 0.01 mA, and two AA cells give 2,500 mAh on the label and about 1,670 mAh in use.
 
-2. **Light sleep between sensor read and Wi-Fi.** After reading the DHT22, enter light sleep for 100 ms before starting Wi-Fi. The program continues where it paused, so the readings in local variables are still there. Measure the current in this phase with a multimeter and compare it with the active current.
+### Exercise 1: An interval that adapts
 
-3. **ULP threshold on a light sensor.** Add a photoresistor (LDR) to an ADC input and write a ULP program that samples the light level every 500 ms in deep sleep. When the light falls below a threshold, the ULP wakes the main processor to send an alert. Publish the light level with the DHT22 data at each timed wake. Keep the threshold in RTC memory so that the main code can change it by an MQTT command.
+A weather node in a greenhouse wakes every minute while the temperature changes by more than 2 degrees between readings, and every 15 minutes once it has been steady for 10 readings. It keeps the last reading and a counter in RTC memory and adds the present interval to its payload. On a sunny day the temperature changes for about 20 percent of the time.
 
-4. **Battery voltage and low-battery mode.** Add a voltage divider (two resistors) from the battery positive terminal to an ADC1 input and read the battery voltage at the start of each wake. Publish it. Below 2.4V (two AA cells nearly empty), publish a "low-battery" alert and raise the sleep interval to 30 minutes. Keep the low-battery state in RTC memory.
+**Given:**
+- Each wake: 645 mA s in 5.5 s; sleep 0.01 mA
+- Fast mode: 1 minute, 20 percent of the day; slow mode: 15 minutes, 80 percent
+- Fixed 5 minutes: 288 wakes a day, 48.2 days; two AA cells, 2,500 mAh
+
+**Find:** the wakes a day, the average current, the battery life in days, and the largest share of fast time for which the adaptive node still lasts as long as the fixed 5-minute node.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Wakes a day.** $0.2 \times 1{,}440 + 0.8 \times 1{,}440 / 15 = 288 + 76.8 = 364.8$. ✅
+
+2. **Charge a day.** Awake $364.8 \times 5.5 = 2{,}006$ s, so
+
+   $$364.8 \times 645 + (86{,}400 - 2{,}006) \times 0.01 = 236{,}140\ \text{mA s}$$ ✅
+
+3. **Average and life.** $236{,}140 / 86{,}400 = 2.73$ mA, and $2{,}500 / 2.73 = 915$ h $= 38.1$ days. ✅
+
+4. **Largest fast share.** The same 288 wakes as the fixed node: $1{,}440\,s + 96\,(1 - s) = 288$ gives $s = 192/1{,}344 = 0.143$, which is 14.3 percent. ✅
+
+5. **Four designs side by side.** Fixed 1 minute: 9.7 days; adaptive at 20 percent: 38.1; fixed 5 minutes: 48.2; fixed 15 minutes: 143. ✅
+
+6. **The code.**
+
+   ```c
+   RTC_DATA_ATTR static float last_temp = NAN;
+   RTC_DATA_ATTR static int steady = 0;
+
+   int interval_s;
+   if (!isnan(last_temp) && fabsf(t - last_temp) > 2.0f) steady = 0; else steady++;
+   interval_s = steady >= 10 ? 900 : 60;
+   last_temp = t;
+   /* add "interval": interval_s to the JSON payload */
+   esp_sleep_enable_timer_wakeup((uint64_t)interval_s * 1000000ULL);
+   esp_deep_sleep_start();
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="364.8" data-label="Wakes a day" /> <span data-check="2.73" data-unit="mA" data-label="Average current" /> <span data-check="38.1" data-unit="days" data-label="Battery life" /> <span data-check="14.3" data-unit="%" data-label="Largest fast share" /> On a sunny day the adaptive node lasts less than the plain 5-minute node: it pays for its fast mode more than it saves in its slow mode. It wins only where the temperature is steady most of the day, as in a cold store. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Read a measured wake
+
+A current profiler records one wake of a node that reports every 10 minutes. It already uses the stored channel and BSSID and a static IP. The longest phase is now the TLS handshake with the broker, and TLS session resumption (the client keeps the session from the last connection in RTC memory) cuts it to 0.4 s.
+
+```text title="Exercise 2: one measured wake"
+ mA
+ 130 │       ┌──────┐
+ 110 │       │      └─────────┐
+  45 │ ┌─────┤                │
+     │ │boot │ Wi-Fi   TLS    │
+ 0.01└─┘     └─────────────────└────── sleep
+```
+
+**Given:**
+- Boot 0.3 s at 45 mA; sensor 0.1 s at 30 mA; Wi-Fi connect 0.9 s at 130 mA
+- TLS handshake and publish 1.4 s at 110 mA (0.4 s with resumption); shutdown 0.1 s at 30 mA
+- Sleep 0.01 mA; cycle 600 s; usable capacity 1,670 mAh
+
+**Find:** the charge of one wake, the average current, the life in days, and the life with session resumption.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Charge of one wake.** $0.3 \times 45 + 0.1 \times 30 + 0.9 \times 130 + 1.4 \times 110 + 0.1 \times 30 = 290.5$ mA s in 2.8 s. ✅
+
+2. **Average.** $(290.5 + 597.2 \times 0.01)/600 = 296.5/600 = 0.494$ mA. ✅
+
+3. **Life.** $1{,}670 / 0.494 = 3{,}380$ h $= 140.8$ days. ✅
+
+4. **With resumption.** The TLS phase falls by $1.0 \times 110 = 110$ mA s: $(180.5 + 598.2 \times 0.01)/600 = 0.311$ mA, and $1{,}670 / 0.311 = 223.9$ days. ✅
+
+5. **Answer and check.** <span data-check="290.5" data-unit="mA s" data-label="Charge of one wake" /> <span data-check="0.494" data-unit="mA" data-label="Average current" /> <span data-check="140.8" data-unit="days" data-label="Life" /> <span data-check="223.9" data-unit="days" data-label="Life with resumption" /> One second less of radio time gives 83 more days. Read a profile from the largest area (current times time), not the highest peak: here the TLS block holds more than half of the charge. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A battery divider that does not drain the battery
+
+The weather node reads its two AA cells through a divider into GPIO 35, as in the capstone. With two 100 kΩ resistors the divider draws current all the time. A version with two 1 MΩ resistors and a 100 nF capacitor at the pin draws less, and the capacitor gives the ADC its charge for the sample. The node wakes every 60 minutes, 2 s at 120 mA.
+
+```text title="Exercise 3: battery divider"
+ Batt+ ──[R1]──┬──── GPIO35
+               │  │
+             [R2] = 100nF
+               │  │
+ GND ──────────┴──┘
+```
+
+**Given:**
+- Battery 3.2 V fresh; divider ratio 1/2
+- Node without the divider: $(2 \times 120 + 3{,}598 \times 0.01)/3{,}600 = 0.0767$ mA
+- Usable capacity 1,670 mAh
+- ADC reading at the pin: 1.21 V
+
+**Find:** the divider current with 100 kΩ and with 1 MΩ resistors, the life in years with each, the time constant of the 1 MΩ version, and the battery voltage.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider currents.** $3.2 / 200\ \text{k}\Omega = 16\ \mu\text{A}$ and $3.2 / 2\ \text{M}\Omega = 1.6\ \mu\text{A}$. ✅
+
+2. **Life with 100 kΩ.** $0.0767 + 0.016 = 0.0927$ mA: $1{,}670 / 0.0927 = 18{,}020$ h $= 2.06$ years. ✅
+
+3. **Life with 1 MΩ.** $0.0767 + 0.0016 = 0.0783$ mA: $2.44$ years. Without any divider: 2.49 years. ✅
+
+4. **Time constant.** The capacitor sees $1\ \text{M}\Omega \parallel 1\ \text{M}\Omega = 500\ \text{k}\Omega$: $\tau = 500{,}000 \times 100 \times 10^{-9} = 50$ ms. ✅
+
+5. **Battery voltage.** $2 \times 1.21 = 2.42$ V: just above the 2.4 V low-battery level. ✅
+
+6. **The code.** Average several readings and send the low-battery flag:
+
+   ```c
+   int sum = 0;
+   for (int i = 0; i < 8; i++) sum += adc_read_voltage_mv(BATT_ADC_CHANNEL);
+   int batt_mv = 2 * sum / 8;
+   RTC_DATA_ATTR static bool low_batt = false;
+   low_batt = batt_mv < 2400;
+   int interval_s = low_batt ? 1800 : 300;
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="16" data-unit="µA" data-label="Divider current, 100 kΩ" /> <span data-check="1.6" data-unit="µA" data-label="Divider current, 1 MΩ" /> <span data-check="2.06" data-unit="years" data-label="Life with 100 kΩ" /> <span data-check="2.44" data-unit="years" data-label="Life with 1 MΩ" /> <span data-check="50" data-unit="ms" data-label="Time constant" /> <span data-check="2.42" data-unit="V" data-label="Battery voltage" /> On a node that wakes once an hour, the 100 kΩ divider costs 5 months. The capacitor charges once and then only tops up, so the 50 ms does not delay a reading. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A light threshold for the ULP
+
+The ULP of a street cabinet node watches a light-dependent resistor (LDR) while the chip sleeps, and wakes it at dusk to switch the cabinet light and send an alert. The LDR sits between the ADC pin and GND, with 47 kΩ from 3.3 V to the pin.
+
+```text title="Exercise 4: LDR divider"
+ 3.3V ──[47k]──┬──── ADC pin (ULP)
+               │
+             [LDR]
+               │
+              GND
+```
+
+**Given:**
+- LDR: 10 kΩ in daylight, 200 kΩ in the dark; dusk: 50 kΩ
+- Deep sleep with the ULP sampling every 500 ms: 15 µA instead of 10 µA
+- The node's average current without the ULP: 0.81 mA
+
+**Find:** the pin voltage in daylight, in the dark and at dusk, and the share by which the ULP raises the average current.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Daylight.** $3.3 \times 10 / (10 + 47) = 0.579$ V. ✅
+
+2. **Dark.** $3.3 \times 200 / (200 + 47) = 2.672$ V. ✅
+
+3. **Dusk.** $3.3 \times 50 / (50 + 47) = 1.701$ V: the threshold, well inside the accurate range of the ADC. ✅
+
+4. **Cost of the ULP.** $0.005 / 0.81 = 0.6$ percent. ✅
+
+5. **The code.** The main program keeps the threshold in a ULP variable, so an MQTT command can change it:
+
+   ```c
+   /* ulp_threshold is shared with the ULP program (RTC slow memory) */
+   ulp_threshold = mv_to_raw(1701);      /* raw ADC value at dusk, from your own calibration */
+   ulp_set_wakeup_period(0, 500 * 1000); /* 500 ms */
+   esp_sleep_enable_ulp_wakeup();
+   /* on the "dusk_mv" command: ulp_threshold = mv_to_raw(new_mv); */
+   ```
+   The ULP compares the raw value with `ulp_threshold` and calls `wake` when it is higher (darker). ✅
+
+6. **Answer and check.** <span data-check="0.579" data-unit="V" data-label="Pin voltage in daylight" /> <span data-check="2.672" data-unit="V" data-label="Pin voltage in the dark" /> <span data-check="1.701" data-unit="V" data-label="Pin voltage at dusk" /> <span data-check="0.6" data-unit="%" data-label="Increase of the average current" /> The ULP costs almost nothing beside the Wi-Fi wakes. Add a small band around the threshold, or a passing car's headlights at dusk will wake the node again and again. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A small solar panel
+
+The node with the fast reconnect averages 0.81 mA. On a site where the sun is reliable, a small panel and a LiFePO4 cell (3.2 V) should keep it running with no battery changes. It must also run through a week of cloud.
+
+**Given:**
+- Average 0.81 mA at 3.2 V
+- Panel: 0.5 W; 3 hours of full sun a day as an average; half of that energy is lost (charger, angle, dust)
+- Reserve: 7 days with no sun
+
+**Find:** the energy the node uses in a day, the energy the panel gives in a day, the ratio of the two, and the cell capacity in mAh for 7 days without sun.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Use.** $0.81 \times 3.2 = 2.59$ mW, and $2.59 \times 24 = 62.2$ mWh a day. ✅
+
+2. **Panel.** $500 \times 3 \times 0.5 = 750$ mWh a day. ✅
+
+3. **Ratio.** $750 / 62.2 = 12.1$. ✅
+
+4. **Reserve.** $7 \times 62.2 = 435$ mWh, so $435 / 3.2 = 136$ mAh. ✅
+
+5. **Answer and check.** <span data-check="62.2" data-unit="mWh" data-label="Energy used a day" /> <span data-check="750" data-unit="mWh" data-label="Energy from the panel a day" /> <span data-check="12.1" data-label="Ratio" /> <span data-check="136" data-unit="mAh" data-label="Capacity for 7 days" /> A margin of 12 covers winter and dirt. Choose a cell of at least twice the reserve, for example a 600 mAh LiFePO4, because a cell loses capacity with age and in the cold, and LiFePO4 must not be charged below 0 °C. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
