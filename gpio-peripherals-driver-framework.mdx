@@ -882,13 +882,273 @@ The rule behind LEDC, PCNT and RMT is the same: when timing must be exact, let h
 <InArticleAd />
 
 
-1. **Add a second touch pad for mode selection.** Wire a second bare wire to GPIO27 (Touch7). Touch0 still controls brightness; a short touch on Touch7 cycles through three modes: solid on, slow pulse (brightness ramps up and down in a loop) and off. You need a second set of debounce variables and a mode state machine.
+The exercises use Ohm's law for pull resistors, $\tau = RC$ for a line with cable capacitance, the 13-bit LEDC duty from 0 to 8191, a touch threshold of a percentage of the baseline, NVS entries of 32 bytes on 4 KB pages, and PCNT counts as pulses times the sensor's pulses per litre.
 
-2. **Implement exponential dimming.** The eye sees brightness on a logarithmic scale, so linear PWM steps look uneven (the low end changes too fast, the high end looks flat). Replace the linear ramp with a gamma-corrected curve: a lookup table of 256 entries, `table[i] = (int)(pow(i / 255.0, 2.8) * 8191)`, that maps a linear 0 to 255 brightness to a 13-bit duty. Compare the smoothness with the linear ramp.
+### Exercise 1: A float switch on an input-only pin
 
-3. **Log touch events with timestamps.** In the touch task, call `esp_timer_get_time()` and log each touch and release with the raw filtered reading, the threshold and the milliseconds since boot. Measure the real debounce delay and check it against `DEBOUNCE_COUNT * TOUCH_POLL_MS`.
+A sump pit has a float switch that closes when the water is high. It sits at the end of 15 m of cable and goes to GPIO 35, which has no internal pull resistor. Its contacts need at least 1 mA through them when closed, or a film of oxide builds up and the switch stops conducting.
 
-4. **Store and recall multiple brightness presets.** Save three preset brightness levels in NVS under the keys "preset0", "preset1", "preset2". A triple-tap (three short touches within 1 second) saves the current brightness to the next preset slot; a double-tap recalls the next stored preset. Log the active preset number.
+```text title="Exercise 1: float switch with an external pull-up"
+ 3.3V ──[ Rp ]──┬──── GPIO35
+                │
+          15 m cable
+                │
+            float switch
+                │
+               GND
+```
+
+**Given:**
+- Supply 3.3 V; contact current at least 1 mA when closed
+- Cable: 15 m at 100 pF/m
+- Input leakage of the pin: at most 50 nA
+- Contact and cable resistance when closed: 2 Ω
+
+**Find:** the largest pull-up that gives 1 mA, the time constant of the line with it, the voltage lost to leakage when the switch is open, and the pin voltage when it is closed.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Pull-up.** $R_p = 3.3\ \text{V} / 1\ \text{mA} = 3.3\ \text{k}\Omega$, a standard value. ✅
+
+2. **Cable capacitance and time constant.** $C = 15 \times 100\ \text{pF} = 1.5$ nF, so $\tau = 3{,}300 \times 1.5 \times 10^{-9} = 4.95\ \mu\text{s}$. ✅
+
+3. **Open switch.** $50\ \text{nA} \times 3{,}300\ \Omega = 0.165$ mV below 3.3 V: a clean high. ✅
+
+4. **Closed switch.** $3.3 \times 2 / 3{,}302 = 2.0$ mV: a clean low. ✅
+
+5. **The code.** The pin has no pulls, so they stay off; an interrupt on both edges feeds a debounce task:
+
+   ```c
+   gpio_config_t io = {
+       .pin_bit_mask = 1ULL << GPIO_NUM_35,
+       .mode         = GPIO_MODE_INPUT,
+       .pull_up_en   = GPIO_PULLUP_DISABLE,    /* none on GPIO 34 to 39 */
+       .pull_down_en = GPIO_PULLDOWN_DISABLE,
+       .intr_type    = GPIO_INTR_ANYEDGE,
+   };
+   gpio_config(&io);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="3.3" data-unit="kΩ" data-label="Largest pull-up for 1 mA" /> <span data-check="4.95" data-unit="µs" data-label="Time constant of the line" /> <span data-check="0.165" data-unit="mV" data-label="Voltage lost to leakage" /> <span data-check="2.0" data-unit="mV" data-label="Pin voltage, switch closed" /> The edges take about $5\tau = 25\ \mu\text{s}$, far faster than a float moves, so the cable does no harm. The cost is 3.3 mW while the switch is closed: on a battery pit monitor, wire the switch so that it is open most of the time. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Gamma-corrected dimming
+
+The eye sees brightness on a logarithmic scale, so the linear ramp looks fast at the bottom and flat at the top. Replace it with a table of 256 entries that maps a linear brightness to a 13-bit duty with a gamma of 2.8.
+
+```text title="Exercise 2: duty against brightness"
+ duty
+ 8191 │                 ╱
+      │               ╱
+      │            ╱
+      │        ╱
+    0 └──────────────── i
+      0               255
+```
+
+**Given:**
+- `table[i] = (int)(pow(i / 255.0, 2.8) * 8191)`, $i$ from 0 to 255
+- The same curve on an 8-bit timer would be `(int)(pow(i / 255.0, 2.8) * 255)`
+
+**Find:** `table[128]` and the duty it gives in percent, the first $i$ whose entry is not zero, the number of different duty values in the 13-bit table, and the number in the 8-bit version.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Middle entry.** $(128/255)^{2.8} \times 8191 = 1{,}189.6$, cut to 1,189: $1{,}189/8{,}191 = 14.5$ percent duty. A linear table gives 4,111 here. ✅
+
+2. **First entry above zero.** $(10/255)^{2.8} \times 8191 = 0.95$ cuts to 0, while $(11/255)^{2.8} \times 8191 = 1.2$ gives 1. So $i = 11$. ✅
+
+3. **Different values, 13 bits.** Entries 0 to 10 are all 0, and entries 11 to 13 are all 1, 14 and 15 are both 2, 17 and 18 are both 4. Above that every entry is new. A loop over the table counts 242 different values. ✅
+
+4. **Different values, 8 bits.** The 8-bit curve stays at 0 up to $i = 35$, and many low entries share a value: 163 different values. ✅
+
+5. **The code.**
+
+   ```c
+   #include <math.h>
+   static uint16_t gamma13[256];
+
+   static void gamma_init(void) {
+       for (int i = 0; i < 256; i++)
+           gamma13[i] = (uint16_t)(pow(i / 255.0, 2.8) * 8191);
+   }
+   /* in the fade loop */
+   ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, gamma13[brightness]);
+   ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="1189" data-tol="1" data-label="table[128]" /> <span data-check="14.5" data-unit="%" data-label="Duty at i = 128" /> <span data-check="11" data-tol="0" data-label="First entry above zero" /> <span data-check="242" data-tol="0" data-label="Different values, 13 bits" /> <span data-check="163" data-tol="0" data-label="Different values, 8 bits" /> Half the brightness index is only about one seventh of the power, which the eye sees as about half as bright. On 8 bits the bottom seventh of the knob does nothing at all; this is why the dimmer uses 13 bits. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A touch pad that drifts
+
+A touch pad on the door of a cold room is calibrated at boot. Through the day the untouched reading falls as frost and humidity change. The firmware uses the lesson's 80 percent threshold and a debounce of 3 readings 20 ms apart.
+
+**Given:**
+- Baseline at boot: 610; touched reading: 395
+- Threshold: `baseline * 80 / 100` in integer arithmetic
+- Drift: the untouched reading falls 20 percent by midday
+- Baseline update while untouched: `baseline = (baseline * 63 + val) / 64` every 20 ms
+
+**Find:** the threshold, how far the touched reading is below it in percent, the untouched reading at midday, the time constant of the baseline update, and the debounce delay with 3 and with 5 readings.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Threshold.** $610 \times 80 / 100 = 488$. ✅
+
+2. **Margin of a touch.** $(488 - 395)/488 = 19.1$ percent below the threshold. ✅
+
+3. **Midday reading.** $0.8 \times 610 = 488$: the untouched pad now sits on the threshold, and noise makes it switch by itself. ✅
+
+4. **Time constant of the update.** Each update moves the baseline 1/64 of the way, so it follows a slow change with $\tau \approx 64 \times 20\ \text{ms} = 1.28$ s. The drift takes hours, so the baseline follows it easily. ✅
+
+5. **Debounce.** $3 \times 20 = 60$ ms and $5 \times 20 = 100$ ms. ✅
+
+6. **The code.** Update only while the pad is released, and keep the threshold tied to the baseline:
+
+   ```c
+   if (!touched) {
+       baseline = (baseline * 63 + val) / 64;
+       touch_threshold = baseline * TOUCH_THRESH_PERCENT / 100;
+   }
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="488" data-tol="0" data-label="Threshold" /> <span data-check="19.1" data-unit="%" data-label="Touch below the threshold" /> <span data-check="488" data-tol="0" data-label="Untouched reading at midday" /> <span data-check="1.28" data-unit="s" data-label="Time constant of the update" /> <span data-check="60" data-unit="ms" data-tol="0" data-label="Debounce, 3 readings" /> <span data-check="100" data-unit="ms" data-tol="0" data-label="Debounce, 5 readings" /> A 1.28 s time constant is also short enough to swallow a long press: a hand held on the pad for 10 s while the lamp fades must not move the baseline, which is why the update runs only while released. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: How long the flash lasts
+
+A greenhouse grow light uses the dimmer firmware with a light sensor that changes the level once a second. The first version saves every change in NVS. The NVS partition is the default 24 KB.
+
+```text title="Exercise 4: one NVS page"
+ ┌────────────┬─────────────────────────┐
+ │ header and │ 126 entries of 32 bytes │
+ │ bitmap     │                         │
+ └────────────┴─────────────────────────┘
+  4096 bytes per page, 6 pages, 1 kept free
+```
+
+**Given:**
+- 24 KB partition: 6 pages of 4 KB; one page is always kept free for cleaning up
+- 126 entries of 32 bytes in a page; a `u8` value takes one entry
+- Each page survives about 100,000 erases; NVS uses all pages in turn
+
+**Find:** the number of writes between two erases of the same page, the life of the flash in years with one write a second, and the life with at most one write every 10 minutes.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Writes per round.** $5 \times 126 = 630$ entries before NVS must erase a page again. ✅
+
+2. **Writes per day, first version.** $24 \times 3{,}600 = 86{,}400$. ✅
+
+3. **Life, first version.**
+
+   $$\frac{100{,}000 \times 630}{86{,}400} = 729\ \text{days} = 2.0\ \text{years}$$ ✅
+
+4. **Life with one write in 10 minutes.** 144 writes a day:
+
+   $$\frac{100{,}000 \times 630}{144 \times 365} = 1{,}199\ \text{years}$$ ✅
+
+5. **The code.** Save after the level has been still for 10 minutes:
+
+   ```c
+   static int64_t last_change_us;
+   static uint8_t saved_level;
+
+   void on_level_change(uint8_t lvl) { level = lvl; last_change_us = esp_timer_get_time(); }
+
+   void save_if_still(nvs_handle_t h) {          /* call once a second */
+       if (level != saved_level &&
+           esp_timer_get_time() - last_change_us > 600LL * 1000000) {
+           nvs_set_u8(h, "brightness", level);
+           nvs_commit(h);
+           saved_level = level;
+       }
+   }
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="630" data-tol="0" data-label="Writes between two erases of a page" /> <span data-check="2.0" data-unit="years" data-label="Life with one write a second" /> <span data-check="1199" data-unit="years" data-label="Life with one write in 10 minutes" /> Two years is shorter than the life of the light, and the failure would come with no warning. A level lost in a power cut costs at most 10 minutes of a slightly wrong brightness. The same rule serves the presets of the touch lamp: save when the user stops, not at each step. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: Counting water with PCNT
+
+A water meter node counts the pulses of a Hall-effect flow sensor on a borehole line with a PCNT unit. The sensor gives $f = 7.5\,Q$, with $f$ in Hz and $Q$ in L/min. The firmware wants an interrupt for every 10 L.
+
+```text title="Exercise 5: pulses into the counter"
+ sensor ─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌── GPIO25
+         └─┘ └─┘ └─┘ └─┘ └─┘   PCNT unit
+```
+
+**Given:**
+- Sensor: 7.5 Hz per L/min; highest flow 30 L/min
+- PCNT counter: signed 16 bits, limits up to 32,767
+- Interrupt wanted every 10 L
+
+**Find:** the pulse frequency at 30 L/min, the pulses per litre, the high limit for 10 L, the time between interrupts at 30 L/min, and the most litres one count can hold.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Frequency.** $7.5 \times 30 = 225$ Hz, one pulse every 4.44 ms. ✅
+
+2. **Pulses per litre.** At 1 L/min there are 7.5 pulses a second, 450 a minute, for 1 L: 450 pulses per litre. ✅
+
+3. **High limit.** $10 \times 450 = 4{,}500$. ✅
+
+4. **Time between interrupts.** $10\ \text{L} / 30\ \text{L/min} = 0.333$ min $= 20$ s. ✅
+
+5. **Largest count.** $32{,}767 / 450 = 72.8$ L. ✅
+
+6. **The code.**
+
+   ```c
+   pcnt_unit_config_t uc = { .high_limit = 4500, .low_limit = -1 };
+   pcnt_new_unit(&uc, &unit);
+   pcnt_chan_config_t cc = { .edge_gpio_num = 25, .level_gpio_num = -1 };
+   pcnt_new_channel(unit, &cc, &chan);
+   pcnt_channel_set_edge_action(chan, PCNT_CHANNEL_EDGE_ACTION_INCREASE,
+                                      PCNT_CHANNEL_EDGE_ACTION_HOLD);
+   pcnt_glitch_filter_config_t gf = { .max_glitch_ns = 1000 };
+   pcnt_unit_set_glitch_filter(unit, &gf);
+   pcnt_unit_add_watch_point(unit, 4500);   /* callback adds 10 L, count restarts at 0 */
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="225" data-unit="Hz" data-label="Pulse frequency at 30 L/min" /> <span data-check="450" data-unit="pulses/L" data-tol="0" data-label="Pulses per litre" /> <span data-check="4500" data-tol="0" data-label="High limit for 10 L" /> <span data-check="20" data-unit="s" data-label="Time between interrupts" /> <span data-check="72.8" data-unit="L" data-label="Most litres in one count" /> The CPU now wakes once every 20 s instead of 225 times a second. For the litres between interrupts, read the counter with `pcnt_unit_get_count()` and add it to the total. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
