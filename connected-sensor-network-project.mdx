@@ -2094,23 +2094,245 @@ A sensor network is only as good as the places where its nodes sit. Put each nod
 <InArticleAd />
 
 
-<CardGrid>
-<Card title="Exercise 1: Add a Third Node" icon="puzzle">
-Add a second outdoor node (for example on a balcony) that publishes to `home/balcony/temperature`, `home/balcony/humidity` and so on. The indoor node shows outdoor and balcony readings in turn, 3 seconds each, on the OLED, and the web dashboard gets a second page. Subscribe to `home/+/temperature` with the MQTT single-level wildcard.
-</Card>
+The exercises use the I2C rise time $t_r = 0.8473\,R_p C_b$ (from 30 to 70 percent of the supply), 9 clock cycles for each I2C byte (8 bits and the acknowledge), the power budget of the deep sleep lesson, and the sizes of C structures and JSON text.
 
-<Card title="Exercise 2: Historical Data Logging" icon="puzzle">
-Keep the last 24 hours of temperature readings (one per 5-minute cycle: 288 entries) in a circular buffer in the indoor node's PSRAM, or ordinary RAM if it has none. Serve them at `/history` as a JSON array. Bonus: draw the trend of the last few hours on the OLED as a small line chart.
-</Card>
+### Exercise 1: Pull-ups for two I2C devices
 
-<Card title="Exercise 3: Alert Notifications" icon="puzzle">
-Add a threshold check in the indoor display node: if soil moisture drops below 20% or battery drops below 2.4V, flash an indicator on the OLED and publish an alert to `home/outdoor/alert` with QoS 2. To have the alert reach your phone when you are away, add the display node as a device on [siliconwit.io](https://siliconwit.io) and give it a second MQTT client to `mqtts://mqtt.siliconwit.io:8883`, with its Device ID, its Access Token and the ISRG Root X1 certificate (your Mosquitto keeps its own certificate). Publish `{"soil": 18, "battery": 3.05, "alert": true}` on its `d/SWD-XXXXXX/t`, and create a rule on the dashboard that sends a push notification, an email or a Telegram message when `alert` is `true`.
-</Card>
+The indoor node gets a BME280 sensor for the room beside its SSD1306 display, on the same two wires at 400 kHz. The wiring, the two modules and the ESP32 pins together load each line with about 150 pF. The OLED module carries its own 10 kΩ pull-ups.
 
-<Card title="Exercise 4: Encrypted Configuration" icon="puzzle">
-Store the Wi-Fi SSID, password and MQTT credentials in NVS, not in sdkconfig. On the first boot, a provisioning mode starts a BLE GATT server (as in the [BLE lesson](/education/embedded-programming-esp32/bluetooth-low-energy-ble/)) so a phone app can set them; the node then reboots into normal operation. A new network then needs no new firmware.
-</Card>
-</CardGrid>
+```text title="Exercise 1: one I2C bus, two devices"
+ 3.3V ─┬────────┬──────
+      [Rp]     [Rp]
+ SDA ──┴────┬───┼────┬──── GPIO21
+ SCL ───────┼───┴──┬─┼──── GPIO22
+         OLED 0x3C  BME280 0x76
+```
+
+**Given:**
+- Fast mode, 400 kHz: rise time at most 300 ns; standard mode, 100 kHz: at most 1,000 ns
+- Bus capacitance: 150 pF; supply 3.3 V
+- A device must pull the line down to 0.4 V while sinking 3 mA
+- 7-bit addresses: OLED 0x3C, BME280 0x76; the first byte is the address shifted left, with bit 0 = 0 for a write
+
+**Find:** the largest and the smallest pull-up for 400 kHz, the rise time with 2.2 kΩ, the rise time with the module's 10 kΩ, and the first byte of a write to the OLED (hex is fine).
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Largest pull-up.** $R_{max} = 300\ \text{ns} / (0.8473 \times 150\ \text{pF}) = 2{,}360\ \Omega$. ✅
+
+2. **Smallest pull-up.** $R_{min} = (3.3 - 0.4) / 3\ \text{mA} = 967\ \Omega$. ✅
+
+3. **With 2.2 kΩ.** $0.8473 \times 2{,}200 \times 150 \times 10^{-12} = 280$ ns, under 300 ns. ✅
+
+4. **With 10 kΩ.** $0.8473 \times 10{,}000 \times 150 \times 10^{-12} = 1{,}271$ ns: too slow even for 100 kHz. ✅
+
+5. **First byte to the OLED.** $\text{0x3C} \ll 1 = \text{0x78} = 120$; to the BME280, 0xEC. ✅
+
+6. **The code.** Both devices on one bus handle:
+
+   ```c
+   i2c_device_config_t oled_cfg = { .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+       .device_address = 0x3C, .scl_speed_hz = 400000 };
+   i2c_device_config_t bme_cfg  = { .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+       .device_address = 0x76, .scl_speed_hz = 400000 };
+   i2c_master_bus_add_device(bus_handle, &oled_cfg, &oled_dev);
+   i2c_master_bus_add_device(bus_handle, &bme_cfg, &bme_dev);
+   /* .flags.enable_internal_pullup = false: the ESP32's own pull-ups
+      (about 45 kOhm) are far too weak for 400 kHz */
+   ```
+   The driver takes the 7-bit address and adds the read or write bit itself. ✅
+
+7. **Answer and check.** <span data-check="2360" data-unit="Ω" data-label="Largest pull-up" /> <span data-check="967" data-unit="Ω" data-label="Smallest pull-up" /> <span data-check="280" data-unit="ns" data-label="Rise time with 2.2 kΩ" /> <span data-check="1271" data-unit="ns" data-label="Rise time with 10 kΩ" /> <span data-check="120" data-tol="0" data-label="First byte to the OLED (hex fine: 0x78)" /> Add 2.2 kΩ to each line. The module's 10 kΩ are then in parallel with them, $2.2 \parallel 10 = 1.8\ \text{k}\Omega$, still above 967 Ω. If the display flickers or the BME280 returns errors, look at SCL on an oscilloscope: rounded edges mean the pull-ups are too weak. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: How long one OLED frame takes
+
+The indoor node sends its whole 1,024-byte framebuffer in one I2C write: the address byte, the control byte 0x40, then the pixel bytes.
+
+```text title="Exercise 2: one frame on the bus"
+ S │0x78│A│0x40│A│ 1024 pixel bytes, each + A │P
+```
+
+**Given:**
+- One write: 1 address byte, 1 control byte, 1,024 data bytes; 9 clock cycles per byte
+- Bus clock: 400 kHz, or 100 kHz with the module's own weak pull-ups
+- The display is redrawn once a second; ignore start and stop
+
+**Find:** the clock cycles of one frame, the frame time at 400 kHz and at 100 kHz, the most frames a second at 400 kHz, and the share of bus time used at 400 kHz.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Clock cycles.** $(1 + 1 + 1{,}024) \times 9 = 9{,}234$. ✅
+
+2. **At 400 kHz.** $9{,}234 / 400{,}000 = 23.1$ ms. ✅
+
+3. **At 100 kHz.** $9{,}234 / 100{,}000 = 92.3$ ms. ✅
+
+4. **Most frames a second.** $1 / 0.0231 = 43.3$. ✅
+
+5. **Share of bus time.** $23.1\ \text{ms} / 1\ \text{s} = 2.3$ percent; the BME280 has the bus for the rest. ✅
+
+6. **Answer and check.** <span data-check="9234" data-tol="0" data-label="Clock cycles of one frame" /> <span data-check="23.1" data-unit="ms" data-label="Frame at 400 kHz" /> <span data-check="92.3" data-unit="ms" data-label="Frame at 100 kHz" /> <span data-check="43.3" data-label="Most frames a second" /> <span data-check="2.3" data-unit="%" data-label="Share of bus time" /> For a value that changes every 5 minutes, a redraw each second is generous. If you animate, send only the pages that changed: one page of 128 bytes takes about 3 ms at 400 kHz. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: What the sensors draw while the node sleeps
+
+The outdoor node of the capstone powers its DHT22 and soil sensor from 3.3 V all the time. A bench test shows a battery life far below the budget. The fix is to power both sensors from a GPIO through a small MOSFET only while the node is awake.
+
+**Given:**
+- Each wake: 6 s at an average of 115 mA, every 300 s
+- In sleep: chip 10 µA, battery divider 15 µA, DHT22 standby 50 µA, capacitive soil sensor 5 mA
+- Usable capacity of two AA cells: 1,670 mAh
+
+**Find:** the sleep current without the switch, the average current without and with the switch, and the battery life in days without and with it.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Sleep current, sensors on.** $0.010 + 0.015 + 0.050 + 5 = 5.075$ mA. ✅
+
+2. **Average, sensors on.** $(6 \times 115 + 294 \times 5.075)/300 = (690 + 1{,}492)/300 = 7.27$ mA. ✅
+
+3. **Average, sensors switched.** $(690 + 294 \times 0.025)/300 = 2.32$ mA. ✅
+
+4. **Battery lives.** $1{,}670 / 7.27 = 230$ h $= 9.6$ days, and $1{,}670 / 2.32 = 718$ h $= 29.9$ days. ✅
+
+5. **The code.** Switch on first, wait for the sensors, switch off before sleep:
+
+   ```c
+   #define SENSOR_PWR_GPIO  GPIO_NUM_26     /* gate of a P-MOSFET high-side switch */
+   gpio_set_direction(SENSOR_PWR_GPIO, GPIO_MODE_OUTPUT);
+   gpio_set_level(SENSOR_PWR_GPIO, 0);     /* P-MOSFET on: sensors powered */
+   vTaskDelay(pdMS_TO_TICKS(1000));        /* DHT22 needs about 1 s after power-up */
+   /* ... read the sensors ... */
+   gpio_set_level(SENSOR_PWR_GPIO, 1);     /* sensors off */
+   gpio_hold_en(SENSOR_PWR_GPIO);          /* keep the level through deep sleep */
+   gpio_deep_sleep_hold_en();
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="5.075" data-unit="mA" data-label="Sleep current, sensors on" /> <span data-check="7.27" data-unit="mA" data-label="Average, sensors on" /> <span data-check="2.32" data-unit="mA" data-label="Average, sensors switched" /> <span data-check="9.6" data-unit="days" data-label="Life, sensors on" /> <span data-check="29.9" data-unit="days" data-label="Life, sensors switched" /> The soil sensor alone is 98.5 percent of the sleep current. Look up the standby current of every part, not only the chip, before you trust a budget. The second step is the awake time: with the fast reconnect of the deep sleep lesson, the same node reaches months. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A watchdog that fits the worst wake
+
+The outdoor node has a task watchdog of 30 s. A normal wake takes about 6 s. On a bad day Wi-Fi needs all 5 retries, and the same wake finds a new firmware image on a slow link.
+
+```text title="Exercise 4: the worst wake"
+ Wi-Fi: 5 × 3 s │ TLS, MQTT: 4 s │ OTA: 1.2 MB at 50 kB/s
+```
+
+**Given:**
+- Wi-Fi: 5 attempts of up to 3 s each
+- TLS and MQTT: 4 s
+- OTA image: 1.2 MB (1,200,000 bytes) at 50 kB/s, read in chunks of 4,096 bytes
+- Task watchdog: 30 s; it is fed only between the steps
+
+**Find:** the worst wake without an update, the worst wake with the update, and the time between two chunks of the download.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Without an update.** $5 \times 3 + 4 = 19$ s: within 30 s. ✅
+
+2. **With the update.** $19 + 1{,}200{,}000/50{,}000 = 19 + 24 = 43$ s. The OTA step alone takes 24 s, and if it starts late in a long wake, the watchdog resets the node in the middle of a download, at every wake. ✅
+
+3. **Between chunks.** $4{,}096 / 50{,}000 = 0.082$ s. ✅
+
+4. **The code.** Feed the watchdog once per chunk, and give the whole wake its own limit:
+
+   ```c
+   while ((len = esp_http_client_read(client, buf, sizeof buf)) > 0) {
+       esp_ota_write(ota, buf, len);
+       esp_task_wdt_reset();               /* every 82 ms on a slow link */
+       if (esp_timer_get_time() - wake_start_us > 90LL * 1000000) {
+           esp_ota_abort(ota);             /* give up; try again at a later wake */
+           break;
+       }
+   }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="19" data-unit="s" data-tol="0" data-label="Worst wake without an update" /> <span data-check="43" data-unit="s" data-tol="0" data-label="Worst wake with the update" /> <span data-check="0.082" data-unit="s" data-label="Time between chunks" /> The watchdog should catch a task that hangs, not a task that is slow but working. Feed it where the work makes progress, and limit the whole wake with a separate timer, so that a weak link costs one wake, not the battery. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A day of history on the display node
+
+Keep the last 24 hours of outdoor readings in the indoor node, one entry per 5-minute message, serve them at `/history` as JSON, and draw the temperature trend on the OLED.
+
+**Given:**
+- One entry: `uint32_t t` (seconds since boot), `int16_t temp` (0.01 °C), `uint16_t hum` (0.01 percent), `uint8_t soil` (percent), `uint16_t batt_mv`, in this order
+- 24 h at one entry per 5 minutes
+- Longest JSON entry: `{"t":4294967295,"temp":-40.00,"hum":100.00,"soil":100,"batt":3.21}`
+- OLED: 128 columns, one column per entry for the chart
+
+**Find:** the entries in a day, the size of one entry in C, the RAM of the buffer, the length of the longest JSON answer, and the hours the OLED chart shows.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Entries.** $24 \times 60 / 5 = 288$. ✅
+
+2. **One entry.** $4 + 2 + 2 + 1 = 9$ bytes, then 1 byte of padding so that `batt_mv` starts on an even address, then 2 bytes: 12 bytes. ✅
+
+3. **Buffer.** $288 \times 12 = 3{,}456$ bytes. ✅
+
+4. **Longest answer.** One entry is 66 characters: $2 + 288 \times 66 + 287 = 19{,}297$ characters. ✅
+
+5. **Chart.** $128 \times 5 = 640$ minutes $= 10.7$ hours. ✅
+
+6. **The code.**
+
+   ```c
+   typedef struct { uint32_t t; int16_t temp; uint16_t hum; uint8_t soil; uint16_t batt_mv; } hist_t;
+   static hist_t hist[288];
+   static int head = 0, count = 0;
+
+   /* /history: send in chunks, one entry at a time */
+   char line[96];
+   httpd_resp_set_type(req, "application/json");
+   httpd_resp_sendstr_chunk(req, "[");
+   for (int k = 0; k < count; k++) {
+       const hist_t *e = &hist[(head - count + k + 288) % 288];
+       snprintf(line, sizeof line, "%s{\"t\":%lu,\"temp\":%.2f,\"hum\":%.2f,\"soil\":%u,\"batt\":%.2f}",
+                k ? "," : "", (unsigned long)e->t, e->temp / 100.0, e->hum / 100.0,
+                e->soil, e->batt_mv / 1000.0);
+       httpd_resp_sendstr_chunk(req, line);
+   }
+   httpd_resp_sendstr_chunk(req, "]");
+   httpd_resp_sendstr_chunk(req, NULL);
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="288" data-tol="0" data-label="Entries in a day" /> <span data-check="12" data-unit="bytes" data-tol="0" data-label="One entry" /> <span data-check="3456" data-unit="bytes" data-tol="0" data-label="Buffer" /> <span data-check="19297" data-unit="characters" data-tol="0" data-label="Longest answer" /> <span data-check="10.7" data-unit="h" data-label="Hours on the OLED chart" /> Ordering the fields from largest to smallest (`t`, `temp`, `hum`, `batt_mv`, `soil`) still gives 12 bytes, because the struct is padded to a multiple of 4; packing it would give 11 bytes but slower access. 3.5 KB is easy; a 19 KB string is not, which is why the answer goes out in chunks. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
