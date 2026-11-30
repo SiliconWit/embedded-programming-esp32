@@ -1445,11 +1445,11 @@ The exercises use the ADC ranges of the ESP32 (accurate from about 150 mV to 245
 The soil sensor of an irrigation controller gives 2.8 V in dry soil and 1.2 V in water. At 12 dB attenuation the ESP32 ADC is accurate only up to about 2450 mV, so the dry end, the most important one for an irrigation alarm, is read worst. A divider of 22 kΩ over 100 kΩ goes between the sensor and GPIO 36.
 
 ```text title="Exercise 1: divider before the ADC"
- sensor AOUT ──[R1 22k]──┬── GPIO36 (ADC1 ch0)
-                         │
-                     [R2 100k]
-                         │
-                        GND
+ sensor ──[R1 22k]──┬── GPIO36 (ADC1 ch0)
+                    │
+                [R2 100k]
+                    │
+                   GND
 ```
 
 **Given:**

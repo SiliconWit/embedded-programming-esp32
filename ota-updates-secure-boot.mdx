@@ -1294,8 +1294,8 @@ A gateway for a dairy farm uses an 8 MB flash module. Its firmware is 1.70 MB to
 A new release for a set of greenhouse nodes has a bug: one version hangs in the Wi-Fi task, another connects to the wrong network. The firmware enables the task watchdog with a 10 s timeout that resets the chip, and runs the lesson's self-test with a 15 s limit.
 
 ```text title="Exercise 3: a hanging image on trial"
- new image: boot │ start │ hang ......... │ WDT reset
- old image:                                 boot │ start │ online
+ new: boot │ start │ hang ... │ reset
+ old:                          boot │ online
 ```
 
 **Given:**

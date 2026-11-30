@@ -2156,7 +2156,7 @@ The indoor node gets a BME280 sensor for the room beside its SSD1306 display, on
 The indoor node sends its whole 1,024-byte framebuffer in one I2C write: the address byte, the control byte 0x40, then the pixel bytes.
 
 ```text title="Exercise 2: one frame on the bus"
- S │0x78│A│0x40│A│ 1024 pixel bytes, each + A │P
+ S │0x78│A│0x40│A│ 1024 bytes, each + A │P
 ```
 
 **Given:**
@@ -2236,7 +2236,9 @@ The outdoor node of the capstone powers its DHT22 and soil sensor from 3.3 V all
 The outdoor node has a task watchdog of 30 s. A normal wake takes about 6 s. On a bad day Wi-Fi needs all 5 retries, and the same wake finds a new firmware image on a slow link.
 
 ```text title="Exercise 4: the worst wake"
- Wi-Fi: 5 × 3 s │ TLS, MQTT: 4 s │ OTA: 1.2 MB at 50 kB/s
+ Wi-Fi: 5 × 3 s
+ TLS and MQTT: 4 s
+ OTA: 1.2 MB at 50 kB/s
 ```
 
 **Given:**

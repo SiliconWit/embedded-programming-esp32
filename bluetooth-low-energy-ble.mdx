@@ -1213,10 +1213,10 @@ The exercises use the advertising packet of 31 bytes (each field costs 2 bytes b
 A cold room sensor should be readable by a scanner without a connection. Add the temperature and humidity to the advertising packet as manufacturer data, with company ID 0xFFFF (kept for tests), next to the three fields of the lesson.
 
 ```text title="Exercise 1: the advertising packet"
- ┌─────┬───────────┬──────┬─────────────────┐
- │flags│name       │UUID  │manufacturer data│
- │  3  │ 2 + 9     │ 2+2  │ 2 + 2 + 2 + 2   │
- └─────┴───────────┴──────┴─────────────────┘
+ ┌─────┬─────────┬──────┬───────────────┐
+ │flags│name     │UUID  │manufacturer   │
+ │  3  │ 2 + 9   │ 2+2  │ 2+2+2+2       │
+ └─────┴─────────┴──────┴───────────────┘
 ```
 
 **Given:**
