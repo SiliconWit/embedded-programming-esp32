@@ -1759,13 +1759,244 @@ A device with its own REST API can be watched with no cloud at all: a browser on
 <InArticleAd />
 
 
-1. **Add a temperature history endpoint.** Keep the last 60 readings (2 minutes at 2-second intervals) in a circular buffer. Add `GET /api/history`, which returns them as a JSON array of objects with `timestamp` and `temp`; take the timestamps from `esp_timer_get_time()` as seconds since boot. Show the history in the web UI as a bar chart of CSS bars (no charting library).
+The exercises use the DHT22 frame of 40 bits (a 0 is 50 µs low and 27 µs high, a 1 is 50 µs low and 70 µs high), the hysteresis band of the thermostat, Ohm's law for a relay driver, and the noise of an average of $N$ readings, $\sigma/\sqrt{N}$.
 
-2. **Persist the setpoint in NVS.** The setpoint returns to 23.0 C at every reboot. Save it in NVS when it changes, as in the touch dimmer, and restore it at boot. Do not write flash on every 0.5 C press while the user holds the button: use a 3-second timer that writes only after the user stops adjusting.
+### Exercise 1: Decode a DHT22 frame
 
-3. **Add OTA-updateable web UI.** Embed the HTML file in the firmware as a binary blob with `EMBED_FILES` in CMakeLists.txt, so there is no separate SPIFFS flash step, and serve it from the embedded data. Compare this with SPIFFS: a larger firmware binary, a simpler flash process, no file system overhead.
+The thermostat of a drying room logs one raw DHT22 frame for a check. The five bytes, in the order they arrive, are 0x02, 0x8C, 0x01, 0x5F and a checksum.
 
-4. **Implement a moving average filter for the DHT22.** Raw readings can jump by 0.3 to 0.5 C between reads (noise and quantization). Average the last 5 valid readings, kept in a circular buffer, before updating `state.temperature`. Compare filtered and raw readings in the serial log, and watch the filter reduce relay switching near the band edges.
+```text title="Exercise 1: one bit of each kind"
+       bit 0          bit 1
+ ─┐     ┌──┐   ─┐     ┌──────┐
+  └─────┘  └─   └─────┘      └─
+   50 us  27      50 us   70
+```
+
+**Given:**
+- Bytes: humidity high 0x02, low 0x8C; temperature high 0x01, low 0x5F
+- Humidity and temperature are tenths; bit 7 of the temperature high byte is the sign
+- Checksum: the low 8 bits of the sum of the four bytes
+- Start: 80 µs low and 80 µs high from the sensor before the 40 bits
+
+**Find:** the humidity, the temperature, the checksum (hex is fine), and the time from the start of the sensor's answer to the end of the last bit.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Humidity.** 0x028C = 652, so 65.2 percent. ✅
+
+2. **Temperature.** 0x015F = 351 and the sign bit is 0, so 35.1 °C. ✅
+
+3. **Checksum.** $\text{0x02} + \text{0x8C} + \text{0x01} + \text{0x5F} = \text{0xEE} = 238$, under 256, so the checksum byte is 0xEE. ✅
+
+4. **Ones in the frame.** The 40 bits 0x02 8C 01 5F EE hold 17 ones and 23 zeros. ✅
+
+5. **Time.**
+
+   $$80 + 80 + 40 \times 50 + 17 \times 70 + 23 \times 27 = 3{,}971\ \mu\text{s}$$ ✅
+
+6. **The code.**
+
+   ```c
+   if (((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4]) return ESP_ERR_INVALID_CRC;
+   float hum  = ((d[0] << 8) | d[1]) / 10.0f;
+   float temp = (((d[2] & 0x7F) << 8) | d[3]) / 10.0f;
+   if (d[2] & 0x80) temp = -temp;      /* 0x80 0x65 is -10.1 C */
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="65.2" data-unit="%" data-label="Humidity" /> <span data-check="35.1" data-unit="°C" data-label="Temperature" /> <span data-check="238" data-tol="0" data-label="Checksum (hex fine: 0xEE)" /> <span data-check="3971" data-unit="µs" data-label="Answer time" /> With the 1 ms start pulse from the ESP32 the whole read is about 5 ms. A cold store below zero sets the sign bit: read 0x80 0x65 as -10.1 °C, not as 3,286.9 °C. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: How long the relay lasts
+
+The thermostat heats a small drying cabinet. With the heater on, the air warms at 0.12 °C a minute; with it off, it cools at 0.05 °C a minute. The setpoint is 23.0 °C with the lesson's hysteresis of 0.5 °C.
+
+```text title="Exercise 2: temperature in the band"
+ 23.5 ─ ─ ─ ─╱╲─ ─ ─ ─ ─ ─ ─╱╲─ ─
+            ╱   ╲         ╱   ╲
+ 22.5 ─ ─ ╱─ ─ ─ ─╲─ ─ ─ ╱─ ─ ─ ╲
+ heater:  ON  OFF      ON  OFF
+```
+
+**Given:**
+- Band: 22.5 °C to 23.5 °C
+- Warming 0.12 °C/min; cooling 0.05 °C/min
+- Relay life: 100,000 on-off cycles
+- Without hysteresis, noise can switch the relay at every reading, every 2 s
+
+**Find:** the heater on time, the off time, the cycles a day, the relay life in years, and the life in days without hysteresis.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **On time.** $1.0 / 0.12 = 8.33$ min. ✅
+
+2. **Off time.** $1.0 / 0.05 = 20.0$ min. ✅
+
+3. **Cycles a day.** One cycle is $28.33$ min, so $1{,}440 / 28.33 = 50.8$ cycles. ✅
+
+4. **Relay life.** $100{,}000 / 50.8 = 1{,}968$ days $= 5.4$ years. ✅
+
+5. **Without hysteresis.** $86{,}400 / 2 = 43{,}200$ switchings a day: $100{,}000 / 43{,}200 = 2.3$ days. ✅
+
+6. **Answer and check.** <span data-check="8.33" data-unit="min" data-label="Heater on time" /> <span data-check="20.0" data-unit="min" data-label="Heater off time" /> <span data-check="50.8" data-label="Cycles a day" /> <span data-check="5.4" data-unit="years" data-label="Relay life with hysteresis" /> <span data-check="2.3" data-unit="days" data-label="Relay life without hysteresis" /> Half the band, 0.25 °C each side, doubles the cycles and halves the life to 2.7 years. For a heater that must switch often, use a solid-state relay, which has no contacts to wear. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Drive a bare relay from a GPIO
+
+A cheaper build drops the relay module and drives a bare 5 V relay through an NPN transistor from GPIO 5. The coil must not load the pin beyond its default drive of 20 mA.
+
+```text title="Exercise 3: relay driver"
+ 5V ──┬───────┐
+      │       │
+    coil    diode
+      │       │
+      ├───────┘
+      C
+ GP5 ─[Rb]─ B  NPN
+      E
+      │
+     GND
+```
+
+**Given:**
+- Relay coil: 5 V, 70 Ω
+- Transistor: base-emitter voltage 0.7 V; drive it hard with base current = collector current / 10
+- GPIO high: 3.3 V
+
+**Find:** the coil current, the base current, the largest base resistor, and the pin current with the standard 330 Ω.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Coil current.** $5 / 70 = 71.4$ mA, far beyond the pin. ✅
+
+2. **Base current.** $71.4 / 10 = 7.14$ mA. ✅
+
+3. **Base resistor.** $(3.3 - 0.7) / 7.14\ \text{mA} = 364\ \Omega$; the next E12 value below is 330 Ω. ✅
+
+4. **Pin current with 330 Ω.** $(3.3 - 0.7) / 330 = 7.88$ mA, well under 20 mA. ✅
+
+5. **The code.** The transistor turns the logic around: the relay is now on when the pin is high, so `relay_set()` changes:
+
+   ```c
+   static void relay_set(bool on) { gpio_set_level(RELAY_GPIO, on ? 1 : 0); }
+   /* at start: gpio_set_level(RELAY_GPIO, 0) keeps the heater off */
+   ```
+   Add a 10 kΩ resistor from base to GND so that the relay stays off while the pin floats during boot. ✅
+
+6. **Answer and check.** <span data-check="71.4" data-unit="mA" data-label="Coil current" /> <span data-check="7.14" data-unit="mA" data-label="Base current" /> <span data-check="364" data-unit="Ω" data-label="Largest base resistor" /> <span data-check="7.88" data-unit="mA" data-label="Pin current with 330 Ω" /> The diode across the coil is not optional: when the transistor switches off, the coil current must go somewhere, and without the diode the collector voltage jumps high enough to destroy the transistor. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: A history endpoint
+
+Add `GET /api/history` that returns the last readings as JSON objects with `timestamp` (seconds since boot) and `temp`, so that the web page can draw a chart of the cabinet.
+
+**Given:**
+- One reading every 2 s; keep the last 60 (2 minutes)
+- One entry in RAM: `uint32_t` timestamp and `float` temp
+- Longest JSON object: `{"timestamp":9999999,"temp":-10.5}`; objects separated by commas inside `[` and `]`
+- About 200 KB of heap is free once Wi-Fi and the server run
+
+**Find:** the RAM of the 60-entry buffer, the length of the longest JSON answer, the RAM to keep a whole day at one entry per 2 s, and the RAM for a day of one-minute averages.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Buffer of 60.** $60 \times 8 = 480$ bytes. ✅
+
+2. **Longest object.** `{"timestamp":9999999,"temp":-10.5}` is 34 characters. ✅
+
+3. **Longest answer.** $2 + 60 \times 34 + 59 = 2{,}101$ characters. ✅
+
+4. **A day every 2 s.** $43{,}200 \times 8 = 345{,}600$ bytes, more than the free heap. ✅
+
+5. **A day of minute averages.** $1{,}440 \times 8 = 11{,}520$ bytes. ✅
+
+6. **The code.**
+
+   ```c
+   #define HIST_N 60
+   typedef struct { uint32_t t; float temp; } hist_t;
+   static hist_t hist[HIST_N];
+   static int hist_head = 0, hist_count = 0;
+
+   static void hist_add(float temp) {            /* sensor task, under the mutex */
+       hist[hist_head] = (hist_t){ (uint32_t)(esp_timer_get_time() / 1000000), temp };
+       hist_head = (hist_head + 1) % HIST_N;
+       if (hist_count < HIST_N) hist_count++;
+   }
+   /* handler: oldest first, from (hist_head - hist_count + HIST_N) % HIST_N */
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="480" data-unit="bytes" data-tol="0" data-label="Buffer of 60" /> <span data-check="2101" data-unit="characters" data-tol="0" data-label="Longest answer" /> <span data-check="345600" data-unit="bytes" data-tol="0" data-label="A day every 2 s" /> <span data-check="11520" data-unit="bytes" data-tol="0" data-label="A day of minute averages" /> Keep the raw readings short and the long history as averages; a record of months belongs on a server, not in the thermostat. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: Smooth the readings
+
+The DHT22 readings of the cabinet jump by about 0.2 °C from one reading to the next (standard deviation 0.2 °C). Average the last 5 valid readings before the thermostat uses them.
+
+**Given:**
+- Noise: $\sigma = 0.2$ °C per reading; readings every 2 s
+- Moving average of $N = 5$ readings
+
+**Find:** the noise of the average, its delay (the age of the middle reading), and the time for a step change to appear in full.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Noise.** $0.2 / \sqrt{5} = 0.089$ °C. ✅
+
+2. **Delay.** The average is centred on the middle reading, $(5 - 1)/2 = 2$ readings old: $2 \times 2 = 4$ s. ✅
+
+3. **Full step.** A step is in all 5 readings after 4 more readings: $4 \times 2 = 8$ s. ✅
+
+4. **The code.**
+
+   ```c
+   #define AVG_N 5
+   static float avg_buf[AVG_N];
+   static int avg_i = 0, avg_n = 0;
+
+   static float avg_add(float t) {
+       avg_buf[avg_i] = t; avg_i = (avg_i + 1) % AVG_N;
+       if (avg_n < AVG_N) avg_n++;
+       float s = 0; for (int k = 0; k < avg_n; k++) s += avg_buf[k];
+       return s / avg_n;
+   }
+   /* only valid readings go in: a NAN must not enter the buffer */
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="0.089" data-unit="°C" data-label="Noise of the average" /> <span data-check="4" data-unit="s" data-label="Delay of the average" /> <span data-check="8" data-unit="s" data-label="Time for a full step" /> Noise of 0.09 °C can no longer cross the 1.0 °C band. A delay of 4 s is nothing beside the minutes the cabinet takes to warm, so the filter costs the control loop nothing. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
