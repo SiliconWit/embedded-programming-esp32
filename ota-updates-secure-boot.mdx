@@ -1177,23 +1177,253 @@ A monitor you install is a monitor you will need to change: a new threshold, a r
 <InArticleAd />
 
 
-<CardGrid>
-<Card title="Exercise 1: HTTPS OTA" icon="puzzle">
-Replace plain HTTP with HTTPS: make a self-signed certificate for your Python server with `openssl`, embed the CA certificate with `EMBED_TXTFILES`, and set the `.cert_pem` field of `esp_http_client`. Check that the ESP32 refuses a server whose certificate does not match.
-</Card>
+The exercises use partition offsets and sizes in hexadecimal (app partitions start on 64 KB boundaries, 0x10000), the bootloader's rule for an image on trial, and the charge of a phase as current times time. Answers that are addresses may be given in decimal or in hex.
 
-<Card title="Exercise 2: OTA Progress LED" icon="puzzle">
-Add visual feedback during OTA updates. Blink an LED slowly while checking for updates, blink fast while downloading, and hold steady for 2 seconds after a successful write before rebooting. If the download fails, flash the LED rapidly 10 times as an error indicator.
-</Card>
+### Exercise 1: OTA over HTTPS
 
-<Card title="Exercise 3: Multi-Device Version Management" icon="puzzle">
-Add the device's MAC address to the `version.txt` request as a query parameter (for example `http://server:8080/version.txt?mac=AA:BB:CC:DD:EE:FF`). On the server, a small Python Flask script serves different versions to different MAC addresses, so you can update a few devices first (a staged rollout).
-</Card>
+Replace plain HTTP with HTTPS: make a self-signed certificate for the Python server with `openssl`, embed the CA certificate in the firmware, and give it to `esp_http_client`. A node in a pump station then accepts firmware only from your server.
 
-<Card title="Exercise 4: NVS Encryption" icon="puzzle">
-Enable NVS encryption alongside flash encryption. Generate an NVS encryption key using `nvs_partition_gen.py`, add an NVS key partition (type `data`, subtype `nvs_keys`) to your `partitions.csv`, and verify that NVS data (such as Wi-Fi credentials) is encrypted at rest. Dump the flash with `esptool.py read_flash` and confirm the NVS contents are not readable.
-</Card>
-</CardGrid>
+**Given:**
+- Image: 1,200,000 bytes; download speed 250 kB/s (1 kB = 1,000 bytes)
+- TLS records of up to 16,384 bytes of data, each with about 29 bytes of header, nonce and tag
+- TLS handshake: about 1.5 s on the ESP32
+
+**Find:** the number of TLS records for the image, the extra bytes they add and their share in percent, and the time of the update download with the handshake.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Records.** $1{,}200{,}000 / 16{,}384 = 73.2$, so 74 records. ✅
+
+2. **Extra bytes.** $74 \times 29 = 2{,}146$ bytes: $2{,}146 / 1{,}200{,}000 = 0.18$ percent. ✅
+
+3. **Time.** $1{,}200{,}000 / 250{,}000 = 4.8$ s, plus 1.5 s: 6.3 s. ✅
+
+4. **The code.**
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+       -keyout server.key -out server.crt -subj "/CN=192.168.1.10" \
+       -addext "subjectAltName=IP:192.168.1.10"
+   ```
+
+   ```cmake
+   idf_component_register(SRCS "main.c" INCLUDE_DIRS "."
+                          EMBED_TXTFILES "server.crt")
+   ```
+
+   ```c
+   extern const char server_cert_start[] asm("_binary_server_crt_start");
+   esp_http_client_config_t cfg = {
+       .url = "https://192.168.1.10:8443/firmware.bin",
+       .cert_pem = server_cert_start,
+       .timeout_ms = 10000,
+   };
+   ```
+   On the server, wrap the Python HTTP server's socket with `ssl` and the key and certificate. ✅
+
+5. **Answer and check.** <span data-check="74" data-tol="0" data-label="TLS records" /> <span data-check="2146" data-unit="bytes" data-tol="0" data-label="Extra bytes" /> <span data-check="0.18" data-unit="%" data-label="Share of the image" /> <span data-check="6.3" data-unit="s" data-label="Download with handshake" /> TLS costs almost nothing in bytes; its cost is the handshake and about 40 KB of RAM while it runs. Test the refusal too: serve a second certificate made with another key, and the node must stop with a handshake error and keep its old firmware. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: A partition table for 8 MB
+
+A gateway for a dairy farm uses an 8 MB flash module. Its firmware is 1.70 MB today, and you want 30 percent room to grow in each OTA slot. It needs no factory partition, but it needs an NVS key partition for NVS encryption and a file system for logs in the rest of the flash.
+
+```text title="Exercise 2: the 8 MB flash, top to bottom"
+ ┌──────────────────────┐ 0x000000
+ │ bootloader, table    │
+ ├──────────────────────┤ 0x009000
+ │ nvs, otadata, phy,   │
+ │ nvs_keys             │
+ ├──────────────────────┤ 0x020000
+ │ ota_0                │
+ ├──────────────────────┤ ?
+ │ ota_1                │
+ ├──────────────────────┤ ?
+ │ storage              │
+ └──────────────────────┘ 0x800000
+```
+
+**Given:**
+- Firmware: 1,700,000 bytes; slot at least 30 percent larger, rounded up to a multiple of 0x10000 (65,536 bytes)
+- Data partitions: nvs 0x9000 (0x6000), otadata 0xF000 (0x2000), phy_init 0x11000 (0x1000), nvs_keys 0x12000 (0x1000)
+- ota_0 starts at 0x20000; storage fills the flash to 0x800000
+
+**Find:** the slot size, the offset of ota_1, and the size of the storage partition (hex is fine for all three).
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Room needed.** $1.3 \times 1{,}700{,}000 = 2{,}210{,}000$ bytes. ✅
+
+2. **Slot size.** $2{,}210{,}000 / 65{,}536 = 33.7$, so 34 blocks: $34 \times 65{,}536 = 2{,}228{,}224$ bytes $= \text{0x220000}$. ✅
+
+3. **ota_1.** $\text{0x20000} + \text{0x220000} = \text{0x240000} = 2{,}359{,}296$. ✅
+
+4. **Storage.** It starts at $\text{0x240000} + \text{0x220000} = \text{0x460000}$, so its size is $\text{0x800000} - \text{0x460000} = \text{0x3A0000} = 3{,}801{,}088$ bytes, 3.625 MB. ✅
+
+5. **The table.**
+
+   ```csv
+   # Name,    Type, SubType,  Offset,   Size,     Flags
+   nvs,       data, nvs,      0x9000,   0x6000,
+   otadata,   data, ota,      0xF000,   0x2000,
+   phy_init,  data, phy,      0x11000,  0x1000,
+   nvs_keys,  data, nvs_keys, 0x12000,  0x1000,   encrypted
+   ota_0,     app,  ota_0,    0x20000,  0x220000,
+   ota_1,     app,  ota_1,    0x240000, 0x220000,
+   storage,   data, spiffs,   0x460000, 0x3A0000,
+   ```
+   Set the flash size to 8 MB in menuconfig. ✅
+
+6. **Answer and check.** <span data-check="2228224" data-unit="bytes" data-tol="0" data-label="Slot size (hex fine: 0x220000)" /> <span data-check="2359296" data-tol="0" data-label="Offset of ota_1 (hex fine: 0x240000)" /> <span data-check="3801088" data-unit="bytes" data-tol="0" data-label="Storage size (hex fine: 0x3A0000)" /> The gap from 0x13000 to 0x20000 is only there because app partitions must start on a 64 KB boundary. Without a factory partition, the first image goes into ota_0 over USB. A slot that is too small cannot be fixed by OTA later, because the partition table itself is not updated over the air: size it for the life of the product. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: How long a bad update lives
+
+A new release for a set of greenhouse nodes has a bug: one version hangs in the Wi-Fi task, another connects to the wrong network. The firmware enables the task watchdog with a 10 s timeout that resets the chip, and runs the lesson's self-test with a 15 s limit.
+
+```text title="Exercise 3: a hanging image on trial"
+ new image: boot │ start │ hang ......... │ WDT reset
+ old image:                                 boot │ start │ online
+```
+
+**Given:**
+- Boot: 0.35 s; the new image hangs 0.6 s after it starts
+- Task watchdog: 10 s, then a reset
+- Self-test: Wi-Fi within 15 s, else `esp_ota_mark_app_invalid_rollback_and_reboot()`
+- Old image: 0.35 s boot, then 2.5 s until it is online again
+
+**Find:** the time from the first boot of the hanging image until the old image is online, and the same time for the image that fails its Wi-Fi test.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Hanging image.** $0.35 + 0.6 + 10 = 10.95$ s until the watchdog resets the chip. The image is still `PENDING_VERIFY`, so the bootloader marks it aborted and starts the old slot. ✅
+
+2. **Back online.** $10.95 + 0.35 + 2.5 = 13.8$ s. ✅
+
+3. **Failed self-test.** $0.35 + 15 + 0.35 + 2.5 = 18.2$ s. ✅
+
+4. **The code.** Turn on the watchdog for the task that runs the test, so that a hang cannot keep the image on trial:
+
+   ```c
+   esp_task_wdt_config_t wdt = { .timeout_ms = 10000,
+       .idle_core_mask = 0, .trigger_panic = true };
+   esp_task_wdt_reconfigure(&wdt);
+   esp_task_wdt_add(NULL);              /* this task */
+   /* in each step of the self-test loop */
+   esp_task_wdt_reset();
+   ```
+   With `trigger_panic = true` the watchdog resets the chip. ✅
+
+5. **Answer and check.** <span data-check="13.8" data-unit="s" data-label="Hanging image to old image online" /> <span data-check="18.2" data-unit="s" data-label="Failed self-test to old image online" /> Both cases recover by themselves in under 20 s. The case that does not recover is an image that neither hangs nor fails its test, but does not confirm itself either: it stays on trial until the next reset, which may be weeks away. Confirm, or fail, on every path. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Checking for updates on a battery
+
+The battery weather node of the deep sleep lesson averages 0.311 mA and wakes every 10 minutes. The capstone design asks the server at each wake whether a new version exists. An update itself is rare, but each check costs radio time.
+
+**Given:**
+- Version check at each wake: 0.2 s at 110 mA; 144 wakes a day
+- One update: download 4.8 s at 140 mA, flash erase and write 3.2 s at 60 mA
+- Node average without the checks: 0.311 mA
+
+**Find:** the charge of one update, the charge a day of a check at every wake, the share that adds to the daily charge, and the charge a day with one check a day.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One update.** $4.8 \times 140 + 3.2 \times 60 = 672 + 192 = 864$ mA s, about 0.24 mAh. ✅
+
+2. **Check at every wake.** $0.2 \times 110 = 22$ mA s, and $144 \times 22 = 3{,}168$ mA s a day. ✅
+
+3. **Share.** The node uses $0.311 \times 86{,}400 = 26{,}870$ mA s a day: $3{,}168 / 26{,}870 = 11.8$ percent more. ✅
+
+4. **One check a day.** 22 mA s a day. ✅
+
+5. **The code.**
+
+   ```c
+   RTC_DATA_ATTR static uint32_t wakes_since_check = 0;
+   if (++wakes_since_check >= 144) {    /* once a day at 10 min */
+       wakes_since_check = 0;
+       check_for_update();
+   }
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="864" data-unit="mA s" data-label="Charge of one update" /> <span data-check="3168" data-unit="mA s" data-label="Charge a day, check at every wake" /> <span data-check="11.8" data-unit="%" data-label="Added to the daily charge" /> <span data-check="22" data-unit="mA s" data-label="Charge a day, one check a day" /> The checks cost almost four updates a day, every day. Check once a day, or let the server ask for a check with a retained MQTT message that the node reads at its normal publish. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: A staged rollout
+
+A fleet of 200 tank level nodes reads `version.txt` with its MAC address in the query, for example `version.txt?mac=AA:BB:CC:DD:EE:FF`. A small Flask server gives the new version to a growing part of the fleet: 5 percent first, then 25 percent, then the rest, with a day between stages.
+
+**Given:**
+- 200 nodes; stages: 5 percent, then a further 25 percent of the fleet, then the rest
+- Image 1.2 MB; each node checks every 6 h
+- 24 h between the start of one stage and the next
+
+**Find:** the nodes in each stage, the data the server sends in the last stage, and the earliest time from the start until every node has the new version.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Stage 1.** $0.05 \times 200 = 10$ nodes. ✅
+
+2. **Stage 2.** $0.25 \times 200 = 50$ nodes. ✅
+
+3. **Stage 3.** $200 - 10 - 50 = 140$ nodes. ✅
+
+4. **Data in stage 3.** $140 \times 1.2 = 168$ MB. ✅
+
+5. **Whole fleet.** Stage 3 starts at 48 h, and its last node checks within 6 h: 54 h. ✅
+
+6. **The server.**
+
+   ```python
+   from flask import Flask, request
+   import zlib
+   app = Flask(__name__)
+   STAGE_PERCENT = 5          # raise to 30, then 100
+   NEW, OLD = "1.4.0", "1.3.2"
+
+   @app.route("/version.txt")
+   def version():
+       mac = request.args.get("mac", "")
+       bucket = zlib.crc32(mac.encode()) % 100      # same node, same bucket
+       return NEW if bucket < STAGE_PERCENT else OLD
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="10" data-tol="0" data-label="Nodes in stage 1" /> <span data-check="50" data-tol="0" data-label="Nodes in stage 2" /> <span data-check="140" data-tol="0" data-label="Nodes in stage 3" /> <span data-check="168" data-unit="MB" data-label="Data in stage 3" /> <span data-check="54" data-unit="h" data-tol="0" data-label="Hours until the whole fleet" /> A hash of the MAC gives each node a fixed place, so stage 2 includes all of stage 1, and a node never goes back. A hash of 200 nodes is not exactly 5 percent: count the nodes that report the new version, and stop the rollout if the stage 1 nodes show rollbacks. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
