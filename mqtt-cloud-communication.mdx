@@ -1438,13 +1438,209 @@ Publish the value that matters (a temperature, a vibration level, an event) and 
 <InArticleAd />
 
 
-1. **Add multiple sensor zones.** Support two soil moisture sensors on two ADC channels (for example GPIO 36 and GPIO 39). Publish both in the same reading as the fields `zone1_moisture` and `zone2_moisture`, with `zone1_low` and `zone2_low`, and add the commands `zone1_threshold` and `zone2_threshold`, so that each zone has its own threshold and low state. Add the new fields and commands on the dashboard too.
+The exercises use the ADC ranges of the ESP32 (accurate from about 150 mV to 2450 mV at 12 dB attenuation), a divider ratio $k = R_2/(R_1 + R_2)$, the lesson's percentage $100\,(V_{dry} - V)/(V_{dry} - V_{wet})$ in integer arithmetic, $\sigma/\sqrt{N}$ for an average, and the bytes of an MQTT PUBLISH packet.
 
-2. **Implement a persistent session with offline message queuing.** This one needs your own Mosquitto. Use `clean_session = false` (`.session.disable_clean_session = true`) and a fixed client ID. In MQTT Explorer, subscribe to `d/SWD-XXXXXX/t` with QoS 1, disconnect, wait several publish cycles, and reconnect. Check that every message published while it was offline arrives. The broker queues messages only for QoS 1 and QoS 2 subscriptions, not QoS 0.
+### Exercise 1: Bring the dry end into the accurate range
 
-3. **Build a moving average filter for ADC readings.** Raw ADC values can be noisy, especially as soil conditions change. Average the last 10 readings, kept in a ring buffer, and publish the result, with a `"raw_mv"` field beside it so you can compare the two on the dashboard chart. Add `raw_mv` as a field first, or the platform does not store it.
+The soil sensor of an irrigation controller gives 2.8 V in dry soil and 1.2 V in water. At 12 dB attenuation the ESP32 ADC is accurate only up to about 2450 mV, so the dry end, the most important one for an irrigation alarm, is read worst. A divider of 22 kΩ over 100 kΩ goes between the sensor and GPIO 36.
 
-4. **Add a local OLED display.** Connect a 128x64 I2C OLED (SSD1306) and show the moisture percentage, the MQTT status ("Online" or "Offline"), the publish interval and the threshold. Update it at each reading and each config change. The device is then useful with no phone nearby.
+```text title="Exercise 1: divider before the ADC"
+ sensor AOUT ──[R1 22k]──┬── GPIO36 (ADC1 ch0)
+                         │
+                     [R2 100k]
+                         │
+                        GND
+```
+
+**Given:**
+- Sensor output: 2.8 V dry, 1.2 V wet
+- $R_1 = 22\ \text{k}\Omega$ (top), $R_2 = 100\ \text{k}\Omega$ (bottom)
+- Accurate ADC range at 12 dB: about 150 mV to 2450 mV
+
+**Find:** the divider ratio, the ADC voltage for dry and for wet soil, the millivolts for one percent of moisture after the divider, and the source resistance the ADC sees.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Ratio.** $k = 100 / (22 + 100) = 0.820$. ✅
+
+2. **Dry.** $0.820 \times 2.8 = 2.295$ V, now under 2.45 V. ✅
+
+3. **Wet.** $0.820 \times 1.2 = 0.984$ V. ✅
+
+4. **Millivolts for one percent.** $(2{,}295 - 984) / 100 = 13.1$ mV, against 16 mV without the divider. ✅
+
+5. **Source resistance.** $22 \parallel 100 = 22 \times 100 / 122 = 18.0\ \text{k}\Omega$. ✅
+
+6. **The code.** Measure the new dry and wet values through the divider and put them in the defines; the rest stays:
+
+   ```c
+   #define DRY_VALUE_MV  2295   /* measured in air, after the divider */
+   #define WET_VALUE_MV   984   /* measured in water */
+   ```
+   ✅
+
+7. **Answer and check.** <span data-check="0.820" data-label="Divider ratio" /> <span data-check="2.295" data-unit="V" data-label="ADC voltage, dry" /> <span data-check="0.984" data-unit="V" data-label="ADC voltage, wet" /> <span data-check="13.1" data-unit="mV" data-label="Millivolts for one percent" /> <span data-check="18.0" data-unit="kΩ" data-label="Source resistance" /> The whole span now lies where the ADC is accurate, at the cost of a little resolution. The ADC samples through a small capacitor, so put 100 nF from GPIO 36 to GND: it gives the sample its charge, which 18 kΩ alone cannot do quickly. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: From millivolts to percent
+
+An orchard node uses the lesson's calibration, $V_{dry} = 2700$ mV and $V_{wet} = 1200$ mV, and the integer function `voltage_to_moisture_pct()`. Single readings scatter by about 30 mV (standard deviation).
+
+**Given:**
+- `pct = (2700 - v) * 100 / (2700 - 1200)` in integer arithmetic
+- Readings: 2145 mV and 1771 mV
+- Noise of one reading: 30 mV; the node can average 16 readings
+
+**Find:** the percent at 2145 mV, the percent at 1771 mV, the percent with rounding at 1771 mV, and the noise in percent for one reading and for an average of 16.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **At 2145 mV.** $555 \times 100 / 1500 = 37.0$: 37 percent. ✅
+
+2. **At 1771 mV.** $929 \times 100 / 1500 = 61.9$, and integer division cuts it to 61. ✅
+
+3. **With rounding.** Add half the divisor before dividing: $(92{,}900 + 750)/1500 = 62.4$, cut to 62. ✅
+
+4. **Noise.** One percent is 15 mV, so one reading scatters by $30/15 = 2.0$ percent; 16 readings by $2.0/\sqrt{16} = 0.5$ percent. ✅
+
+5. **The code.**
+
+   ```c
+   static int read_avg_mv(void) {
+       int sum = 0;
+       for (int i = 0; i < 16; i++) sum += read_soil_moisture_mv();
+       return sum / 16;
+   }
+   int pct = ((DRY_VALUE_MV - v) * 100 + (DRY_VALUE_MV - WET_VALUE_MV) / 2)
+             / (DRY_VALUE_MV - WET_VALUE_MV);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="37" data-unit="%" data-tol="0" data-label="Percent at 2145 mV" /> <span data-check="61" data-unit="%" data-tol="0" data-label="Percent at 1771 mV, cut" /> <span data-check="62" data-unit="%" data-tol="0" data-label="Percent at 1771 mV, rounded" /> <span data-check="2.0" data-unit="%" data-label="Noise of one reading" /> <span data-check="0.5" data-unit="%" data-label="Noise of 16 readings" /> 16 readings take only a few milliseconds and make the last digit worth reading. A threshold of 30 percent with single readings would switch back and forth near 30; with the average it does not. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Data on a cellular plan
+
+The soil monitor of a farm reaches the internet through a cellular router with a small data plan. It sends one reading a minute with QoS 1 over TLS.
+
+**Given:**
+- Payload: `{"moisture":62,"voltage_mv":1770,"low":false,"uptime":86400}`
+- Topic: `d/SWD-A1B2C3/t`
+- QoS 1 PUBLISH: 1 byte of type, 1 byte of length, 2 bytes of topic length, the topic, 2 bytes of packet ID, the payload
+- PUBACK: 4 bytes; each packet also carries about 29 bytes of TLS record and 40 bytes of TCP and IP headers
+- 30 days at one reading a minute; ignore TCP acknowledgements and keep-alives
+
+**Find:** the payload length, the PUBLISH packet length, the bytes on the network for one reading with its PUBACK, and the data in a month.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Payload.** 60 characters. ✅
+
+2. **PUBLISH packet.** $1 + 1 + 2 + 14 + 2 + 60 = 80$ bytes. ✅
+
+3. **One reading on the network.** $(80 + 29 + 40) + (4 + 29 + 40) = 149 + 73 = 222$ bytes. ✅
+
+4. **A month.** $30 \times 1{,}440 = 43{,}200$ readings, so $43{,}200 \times 222 = 9.59$ MB. ✅
+
+5. **Answer and check.** <span data-check="60" data-unit="bytes" data-tol="0" data-label="Payload length" /> <span data-check="80" data-unit="bytes" data-tol="0" data-label="PUBLISH packet" /> <span data-check="222" data-unit="bytes" data-tol="0" data-label="One reading on the network" /> <span data-check="9.59" data-unit="MB" data-label="Data in a month" /> The payload is only 27 percent of what goes over the air. A TLS connection that drops and starts again costs a handshake of several kilobytes each time, so on a cellular plan keep the connection open, and a reconnect every minute would cost more than the readings. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Two zones on one node
+
+A greenhouse has two beds with different soil. Add a second sensor on GPIO 39, publish `zone1_moisture` and `zone2_moisture` in one reading, and give each zone its own calibration and threshold.
+
+**Given:**
+- Zone 1 on GPIO 36 (ADC1 channel 0): dry 2700 mV, wet 1200 mV; reading 2010 mV
+- Zone 2 on GPIO 39: dry 2650 mV, wet 1300 mV; reading 1900 mV
+- Integer arithmetic as in the lesson
+
+**Find:** the ADC1 channel of GPIO 39, and the moisture of each zone.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Channel.** GPIO 39 (VN) is ADC1 channel 3. ✅
+
+2. **Zone 1.** $690 \times 100 / 1500 = 46$ percent. ✅
+
+3. **Zone 2.** $750 \times 100 / 1350 = 55.6$, cut to 55 percent. ✅
+
+4. **The code.** One table holds what differs between the zones:
+
+   ```c
+   typedef struct { adc_channel_t ch; int dry, wet, threshold; } zone_t;
+   static zone_t zones[2] = {
+       { ADC_CHANNEL_0, 2700, 1200, 30 },   /* GPIO 36 */
+       { ADC_CHANNEL_3, 2650, 1300, 30 },   /* GPIO 39 */
+   };
+   /* configure each channel with ADC_ATTEN_DB_12, and give each its own
+      calibration handle, since the calibration scheme is per channel */
+   snprintf(payload, sizeof payload,
+       "{\"zone1_moisture\":%d,\"zone1_low\":%s,"
+       "\"zone2_moisture\":%d,\"zone2_low\":%s}",
+       p[0], p[0] < zones[0].threshold ? "true" : "false",
+       p[1], p[1] < zones[1].threshold ? "true" : "false");
+   ```
+   Add the commands `zone1_threshold` and `zone2_threshold`, and the four fields on the dashboard. ✅
+
+5. **Answer and check.** <span data-check="3" data-tol="0" data-label="ADC1 channel of GPIO 39" /> <span data-check="46" data-unit="%" data-tol="0" data-label="Zone 1 moisture" /> <span data-check="55" data-unit="%" data-tol="0" data-label="Zone 2 moisture" /> With one shared calibration, zone 2 would read $(2700 - 1900) \times 100 / 1500 = 53$ percent: 2 percent off, enough to start irrigation a day late. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 5: When does a silent node show offline
+
+A monitor publishes every 60 s. On siliconwit.io a device with no reading for 3 times its data interval, and never less than 5 minutes, shows offline. On a Mosquitto broker you run, a client counts as lost after 1.5 times its keep-alive of 60 s. For a test of persistent sessions, a subscriber with QoS 1 and `clean_session = false` is offline for 2 hours.
+
+**Given:**
+- Platform: offline after $\max(3 \times \text{interval}, 300\ \text{s})$
+- Intervals: 60 s and 240 s
+- Mosquitto: lost after $1.5 \times$ keep-alive; keep-alive 60 s
+- Persistent session: 2 hours offline; Mosquitto keeps at most 1,000 queued messages for a client by default
+
+**Find:** the time to show offline at 60 s and at 240 s, the time for Mosquitto to see a lost client, the messages queued in 2 hours, and the hours until the queue is full.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **At 60 s.** $3 \times 60 = 180$ s, under the minimum, so 300 s. ✅
+
+2. **At 240 s.** $3 \times 240 = 720$ s. ✅
+
+3. **Mosquitto.** $1.5 \times 60 = 90$ s. ✅
+
+4. **Queued in 2 hours.** $7{,}200 / 60 = 120$ messages. ✅
+
+5. **Queue full.** $1{,}000 \times 60 = 60{,}000$ s $= 16.7$ hours. ✅
+
+6. **Answer and check.** <span data-check="300" data-unit="s" data-tol="0" data-label="Offline time at 60 s" /> <span data-check="720" data-unit="s" data-tol="0" data-label="Offline time at 240 s" /> <span data-check="90" data-unit="s" data-tol="0" data-label="Mosquitto sees a lost client" /> <span data-check="120" data-tol="0" data-label="Messages queued in 2 hours" /> <span data-check="16.7" data-unit="h" data-label="Hours until the queue is full" /> A subscriber that is away for a weekend loses the oldest readings with no error. For a record that must be complete, store the readings on the server side as they arrive, not in a broker queue. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
