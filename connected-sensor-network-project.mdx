@@ -1902,13 +1902,13 @@ The two nodes meet at the broker: the display node subscribes to the topics that
 **On [siliconwit.io](https://siliconwit.io)**, our monitoring service, each device may use only its own topics, so the display node cannot subscribe to the outdoor node there. You can still send the outdoor node to siliconwit.io and let the dashboard take the place of the display node:
 
 <Steps>
-1. Click **Add Device** and define the device with the fields `temperature`, `humidity`, `soil` and `battery`. Set its **Data Interval** to 2 minutes: the dashboard then shows the node as offline after 6 minutes with no reading, which a 5 minute sleep does not reach. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token**.
+1. Click **Add device**, open **I have hardware**, choose **ESP32 or Arduino with your own code** and define the device with the fields `temperature`, `humidity`, `soil` and `battery`. Set its **Data Interval** to 2 minutes: the dashboard then shows the node as **Not reporting** after 6 minutes with no reading, which a 5 minute sleep does not reach. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token**.
 2. Set the broker URL to `mqtts://mqtt.siliconwit.io:8883`, the username and the client ID to the Device ID, and the password to the token.
 3. Use the ISRG Root X1 certificate as `server_certs/mqtt_server.pem`. Download it from [letsencrypt.org/certificates](https://letsencrypt.org/certificates/) ("ISRG Root X1, self-signed, PEM").
 4. Publish the four values as one JSON reading on `d/SWD-XXXXXX/t`, for example `{"temperature": 23.5, "humidity": 61.2, "soil": 42, "battery": 3.12}`. Leave out the last will and the status topic, which the broker refuses.
 </Steps>
 
-The dashboard then shows the charts, sends alerts to your phone, and marks the node offline when it goes silent.
+The dashboard then shows the charts, sends alerts to your phone, and marks the node **Not reporting** when it goes silent.
 
 **Local Mosquitto broker:**
 

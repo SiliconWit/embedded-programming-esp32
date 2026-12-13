@@ -141,7 +141,7 @@ With `clean_session = false`, the broker keeps the client's subscriptions, and s
 
 A device that loses power cannot say goodbye, so it leaves its goodbye with the broker in advance: when it connects, it gives the broker a "last will" message. If it later disappears without a proper disconnect (power loss, crash, network failure), the broker publishes that message for it, and the subscribers know the device is gone.
 
-siliconwit.io does not accept a last will, because a device may publish only on its own topics. It judges a device by its readings instead: a device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as offline. An alert rule can tell you when that happens.
+siliconwit.io does not accept a last will, because a device may publish only on its own topics. It judges a device by its readings instead: a device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as **Not reporting**. An alert rule can tell you when that happens.
 
 ## Setting Up a Free MQTT Broker
 
@@ -153,7 +153,7 @@ You need a broker that both the ESP32 and your phone can reach over the internet
 <Steps>
 1. Create an account at [siliconwit.io](https://siliconwit.io) and sign in.
 
-2. Click **Add Device**, then **I have hardware**, then **Define my own device**, then **Start from Scratch**.
+2. Click **Add device**, open **I have hardware**, choose **ESP32 or Arduino with your own code**, then click **Continue**.
 
 3. Name the device, for example "Soil Monitor", and set the **Data Interval** to 10 seconds. The platform drops a reading that comes sooner than this after the one before. The firmware sends one reading every 60 seconds, and the `interval` command can bring that down to 10.
 
@@ -167,9 +167,9 @@ You need a broker that both the ESP32 and your phone can reach over the internet
    ]
    ```
 
-5. In the **Commands** section, add two commands of type **slider**: `interval`, from 10 to 240 (seconds), and `threshold`, from 0 to 100 (percent).
+5. In the **Commands** section, add two commands of type **Slider**: `interval`, from 10 to 240 with step 10 and unit `s`, and `threshold`, from 0 to 100 with step 5 and unit `%`. The server then refuses any value off the range or the step before it reaches the ESP32.
 
-6. Click **Create Device**, then **Confirm & Create Device**. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token** from the device page.
+6. Click **Create Device**, then **Confirm & create device**. Copy the **Device ID** (like `SWD-XXXXXX`) and the **Access Token** from the device page.
 
 7. Note the connection details:
    - **Host:** `mqtt.siliconwit.io`
@@ -178,7 +178,7 @@ You need a broker that both the ESP32 and your phone can reach over the internet
    - **Password:** your Access Token
 </Steps>
 
-The token is the password of this one device. Keep it out of code you share. If someone may have seen it, click **Regenerate Token** in the device's **Settings** tab.
+The token is the password of this one device. Keep it out of code you share. If someone may have seen it, click **Regenerate token** in the device's **Settings** tab.
 
 **Any MQTT broker works the same.** The ESP-IDF code in this lesson works with any standard MQTT broker, for example your own Mosquitto on a Raspberry Pi or a PC (the [broker lesson](/education/iot-systems/mqtt-broker-setup-secure-connection/) of the IoT course sets one up). Change the host, port, username and password. If your broker's certificate does not come from Let's Encrypt, for example a self-signed one, put its CA certificate in the firmware in place of ISRG Root X1. On your own broker you also choose the topics, and the last will and retained status shown below work as described.
 
@@ -734,7 +734,7 @@ Note the delay in step 4: for up to 90 seconds after the device has gone, the st
 
 ### On siliconwit.io
 
-The dashboard does this job from the readings. A device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as offline. With a data interval of 10 seconds, that is 5 minutes. Under **Automation** you can add a rule for a device that stops reporting, to be told by email or push. The same limit applies here: "offline" means "no reading for a while", not a fact about this moment.
+The dashboard does this job from the readings. A device with no reading for 3 times its data interval, and never less than 5 minutes, is shown as **Not reporting**. With a data interval of 10 seconds, that is 5 minutes. Under **Automation** you can add a rule for a device that stops reporting, to be told by email or push. The same limit applies here: "offline" means "no reading for a while", not a fact about this moment.
 
 ## Complete Firmware
 
@@ -1385,11 +1385,11 @@ The serial log shows what the device sent. The dashboard shows what the platform
 
 2. Under **Automation**, create a rule: when `low` is `true`, send a push notification or an email. Add a second rule for this device going silent.
 
-3. To test remote configuration, open the **Control** tab and set the `interval` slider to 10. The ESP32 serial monitor logs the change, the command shows **Confirmed by the device**, and readings now arrive every 10 seconds instead of 60.
+3. To test remote configuration, open the **Control** tab and set the `interval` slider to 10. The ESP32 serial monitor logs the change, the command shows **Confirmed**, and readings now arrive every 10 seconds instead of 60.
 
 4. Set `threshold` to 80, above the present moisture. The next reading carries `"low": true` and your alert rule sends the alert. Set it back to 30.
 
-5. To test the offline mark, unplug the ESP32 USB cable. About 5 minutes after the last reading, the dashboard shows the device as offline, and the rule for a silent device tells you.
+5. To test the offline mark, unplug the ESP32 USB cable. About 5 minutes after the last reading, the dashboard shows the device as **Not reporting**, and the rule for a silent device tells you.
 </Steps>
 
 ### Debugging with MQTT Explorer

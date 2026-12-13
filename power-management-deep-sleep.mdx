@@ -1361,7 +1361,7 @@ endmenu
    ```bash
    idf.py menuconfig
    ```
-   Navigate to **Weather Node Configuration** and enter your Wi-Fi SSID, Wi-Fi password, and the Device ID and Access Token of a device on siliconwit.io (Add Device, as in the MQTT lesson, with the fields `temperature`, `humidity`, `boot_count`, `msg_count` and `wake_reason`). Set the device's **Data Interval** to 2 minutes. The dashboard then shows the node as offline only after 6 minutes with no reading, which a 5 minute sleep does not reach. A reading that comes less than 2 minutes after the one before is dropped, so a rain wake just after a timed wake is not stored. For your own Mosquitto, change the broker URI, put your broker's login in the two fields, and use its CA certificate in place of `isrg_root_x1.pem` if it is not from Let's Encrypt.
+   Navigate to **Weather Node Configuration** and enter your Wi-Fi SSID, Wi-Fi password, and the Device ID and Access Token of a device on siliconwit.io (**Add device**, as in the MQTT lesson, with the fields `temperature`, `humidity`, `boot_count`, `msg_count` and `wake_reason`). Set the device's **Data Interval** to 2 minutes. The dashboard then shows the node as **Not reporting** only after 6 minutes with no reading, which a 5 minute sleep does not reach. A reading that comes less than 2 minutes after the one before is dropped, so a rain wake just after a timed wake is not stored. For your own Mosquitto, change the broker URI, put your broker's login in the two fields, and use its CA certificate in place of `isrg_root_x1.pem` if it is not from Let's Encrypt.
 
 4. Build the project:
    ```bash
