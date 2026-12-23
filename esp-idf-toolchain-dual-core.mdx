@@ -24,8 +24,11 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 
 import EmbeddedProgrammingEsp32Comments from '../../../../components/embedded-programming-esp32/EmbeddedProgrammingEsp32Comments.astro';
+import LessonAudio from '../../../../components/LessonAudio.astro';
 
 A lamp fades through its colors, and each time you type a command the fade stops for a moment. The cause is a chip with one processor core: while it waits for your keys, it cannot draw the next color. The ESP32 has two cores and a small operating system, FreeRTOS, that gives each core its own work, so one core animates while the other listens. In this lesson you install ESP-IDF, the official programming tools for the ESP32, learn what its settings menu and its flash memory map do, and build an RGB mood lamp that runs the animation on one core and the command reader on the other. #ESP32 #ESPIDF #DualCore
+
+<LessonAudio src="/media/lesson-audio/embedded-programming-esp32/esp-idf-toolchain-dual-core-f00c7dd4.mp3" minutes={4} />
 
 ## What You Will Learn
 
